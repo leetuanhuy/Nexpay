@@ -111,6 +111,40 @@ builder.Services.AddMassTransit(x =>
 
 var app = builder.Build();
 
+// Seed default sample accounts for Admin, Merchant, and Customer if missing
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<Identity.API.Data.IdentityDbContext>();
+    var hasher = scope.ServiceProvider.GetRequiredService<Identity.API.Services.IPasswordHasher>();
+
+    var seedUsers = new[]
+    {
+        ("admin@nexpay.vn", "Nexpay Operations Admin", "Admin"),
+        ("merchant@nexpay.vn", "Nexpay Demo Merchant", "Merchant"),
+        ("customer@nexpay.vn", "Nguyen Van Khach", "Customer"),
+    };
+
+    var changed = false;
+    foreach (var (email, fullName, role) in seedUsers)
+    {
+        if (!db.Users.Any(u => u.Email == email))
+        {
+            db.Users.Add(Identity.API.Entities.User.Create(
+                email: email,
+                passwordHash: hasher.HashPassword("Password123!"),
+                fullName: fullName,
+                role: role
+            ));
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        db.SaveChanges();
+    }
+}
+
 app.UseCorrelationId();
 
 // Pipeline

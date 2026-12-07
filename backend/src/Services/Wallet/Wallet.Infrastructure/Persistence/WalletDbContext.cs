@@ -12,6 +12,7 @@ public class WalletDbContext : DbContext
 
     public DbSet<DomainWallet> Wallets => Set<DomainWallet>();
     public DbSet<WalletTransaction> WalletTransactions => Set<WalletTransaction>();
+    public DbSet<WithdrawalRequest> WithdrawalRequests => Set<WithdrawalRequest>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -69,6 +70,24 @@ public class WalletDbContext : DbContext
 
             builder.HasIndex(t => t.WalletId);
             builder.HasIndex(t => t.ReferenceId);
+        });
+
+        modelBuilder.Entity<WithdrawalRequest>(builder =>
+        {
+            builder.ToTable("WithdrawalRequests");
+            builder.HasKey(w => w.Id);
+            builder.Property(w => w.UserId).IsRequired();
+            builder.Property(w => w.WalletId).IsRequired();
+            builder.Property(w => w.Amount).HasPrecision(18, 4).IsRequired();
+            builder.Property(w => w.BankName).HasMaxLength(100).IsRequired();
+            builder.Property(w => w.AccountNumber).HasMaxLength(50).IsRequired();
+            builder.Property(w => w.AccountHolder).HasMaxLength(150).IsRequired();
+            builder.Property(w => w.Status).HasMaxLength(30).IsRequired();
+            builder.Property(w => w.AdminNote).HasMaxLength(500);
+            builder.Property(w => w.CreatedAtUtc).IsRequired();
+            builder.Property(w => w.ProcessedAtUtc);
+            builder.HasIndex(w => w.UserId);
+            builder.HasIndex(w => w.Status);
         });
     }
 }

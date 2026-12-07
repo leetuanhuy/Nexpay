@@ -42,25 +42,24 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-[2px]">
+      <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
       <div
-        className="fixed inset-0"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        className={`relative w-full ${maxWidthStyles[maxWidth]} rounded-3xl bg-slate-900 border border-slate-800 p-6 sm:p-7 shadow-2xl z-10`}
+        role="dialog"
+        aria-modal="true"
+        className={`relative w-full ${maxWidthStyles[maxWidth]} max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-6 shadow-lg z-10`}
       >
-        {/* Header */}
         {(title || description) && (
-          <div className="flex items-start justify-between pb-4 border-b border-slate-800 mb-5">
+          <div className="flex items-start justify-between pb-4 border-b border-slate-200 mb-5">
             <div>
-              {title && <h3 className="text-base sm:text-lg font-bold text-white">{title}</h3>}
-              {description && <p className="text-xs text-slate-400 mt-0.5">{description}</p>}
+              {title && <h3 className="text-base sm:text-lg font-semibold text-slate-900">{title}</h3>}
+              {description && <p className="text-[13px] text-slate-500 mt-0.5">{description}</p>}
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Close modal"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
@@ -72,4 +71,3 @@ export const Modal: React.FC<ModalProps> = ({
     </div>
   );
 };
-

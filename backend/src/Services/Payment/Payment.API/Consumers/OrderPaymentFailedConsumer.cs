@@ -8,11 +8,16 @@ namespace Payment.API.Consumers;
 public class OrderPaymentFailedConsumer : IConsumer<OrderPaymentFailedIntegrationEvent>
 {
     private readonly PaymentDbContext _context;
+    private readonly IPublishEndpoint _publishEndpoint;
     private readonly ILogger<OrderPaymentFailedConsumer> _logger;
 
-    public OrderPaymentFailedConsumer(PaymentDbContext context, ILogger<OrderPaymentFailedConsumer> logger)
+    public OrderPaymentFailedConsumer(
+        PaymentDbContext context,
+        IPublishEndpoint publishEndpoint,
+        ILogger<OrderPaymentFailedConsumer> logger)
     {
         _context = context;
+        _publishEndpoint = publishEndpoint;
         _logger = logger;
     }
 
@@ -39,6 +44,20 @@ public class OrderPaymentFailedConsumer : IConsumer<OrderPaymentFailedIntegratio
         var attempt = order.MarkAsFailed(message.Reason);
         _context.Entry(attempt).State = EntityState.Added;
         await _context.SaveChangesAsync(context.CancellationToken);
+
+        if (order.CommerceOrderId.HasValue)
+        {
+            await _publishEndpoint.Publish(new CommerceOrderPaymentFailedIntegrationEvent(
+                EventId: Guid.NewGuid(),
+                OccurredOnUtc: DateTime.UtcNow,
+                CommerceOrderId: order.CommerceOrderId.Value,
+                PaymentOrderId: order.Id,
+                PaymentOrderCode: order.OrderCode,
+                UserId: order.UserId,
+                Amount: order.Amount,
+                Reason: message.Reason
+            ), context.CancellationToken);
+        }
 
         _logger.LogInformation("Order {OrderCode} marked as FAILED successfully.", message.OrderCode);
     }

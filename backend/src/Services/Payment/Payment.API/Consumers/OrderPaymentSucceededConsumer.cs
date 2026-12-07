@@ -8,11 +8,16 @@ namespace Payment.API.Consumers;
 public class OrderPaymentSucceededConsumer : IConsumer<OrderPaymentSucceededIntegrationEvent>
 {
     private readonly PaymentDbContext _context;
+    private readonly IPublishEndpoint _publishEndpoint;
     private readonly ILogger<OrderPaymentSucceededConsumer> _logger;
 
-    public OrderPaymentSucceededConsumer(PaymentDbContext context, ILogger<OrderPaymentSucceededConsumer> logger)
+    public OrderPaymentSucceededConsumer(
+        PaymentDbContext context,
+        IPublishEndpoint publishEndpoint,
+        ILogger<OrderPaymentSucceededConsumer> logger)
     {
         _context = context;
+        _publishEndpoint = publishEndpoint;
         _logger = logger;
     }
 
@@ -38,6 +43,21 @@ public class OrderPaymentSucceededConsumer : IConsumer<OrderPaymentSucceededInte
         var attempt = order.MarkAsCompleted(message.TransactionId.ToString());
         _context.Entry(attempt).State = EntityState.Added;
         await _context.SaveChangesAsync(context.CancellationToken);
+
+        if (order.CommerceOrderId.HasValue)
+        {
+            await _publishEndpoint.Publish(new CommerceOrderPaymentSucceededIntegrationEvent(
+                EventId: Guid.NewGuid(),
+                OccurredOnUtc: DateTime.UtcNow,
+                CommerceOrderId: order.CommerceOrderId.Value,
+                PaymentOrderId: order.Id,
+                PaymentOrderCode: order.OrderCode,
+                UserId: order.UserId,
+                Amount: order.Amount,
+                PaymentMethod: order.PaymentMethod,
+                TransactionReference: message.TransactionId.ToString()
+            ), context.CancellationToken);
+        }
 
         _logger.LogInformation("Order {OrderCode} marked as COMPLETED successfully.", message.OrderCode);
     }

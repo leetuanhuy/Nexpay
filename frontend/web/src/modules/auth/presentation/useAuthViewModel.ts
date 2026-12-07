@@ -11,8 +11,8 @@ export const useAuthViewModel = () => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
 
-  // Instantiating Use Cases within module scope
   const { loginUseCase, registerUseCase, getCurrentUserUseCase } = useMemo(() => {
     const repo = new HttpAuthRepository(defaultHttpClient);
     return {
@@ -34,6 +34,7 @@ export const useAuthViewModel = () => {
       const currentUser = await getCurrentUserUseCase.execute();
       setUser(currentUser);
       setError(null);
+      setSessionExpired(false);
     } catch {
       setUser(null);
       TokenStorage.clear();
@@ -45,12 +46,24 @@ export const useAuthViewModel = () => {
   useEffect(() => {
     refreshUser();
 
-    const onAuthLogout = () => {
+    const onAuthLogout = (e: Event) => {
       setUser(null);
+      const custom = e as CustomEvent<{ expired?: boolean }>;
+      if (custom.detail?.expired) {
+        setSessionExpired(true);
+      }
+    };
+
+    const onAuthLogin = () => {
+      refreshUser();
     };
 
     window.addEventListener('nexpay_auth_logout', onAuthLogout);
-    return () => window.removeEventListener('nexpay_auth_logout', onAuthLogout);
+    window.addEventListener('nexpay_auth_login', onAuthLogin);
+    return () => {
+      window.removeEventListener('nexpay_auth_logout', onAuthLogout);
+      window.removeEventListener('nexpay_auth_login', onAuthLogin);
+    };
   }, [refreshUser]);
 
   const login = async (credentials: { email: string; password: string }) => {
@@ -58,21 +71,25 @@ export const useAuthViewModel = () => {
       setLoading(true);
       setError(null);
       await loginUseCase.execute(credentials);
+      setSessionExpired(false);
       await refreshUser();
+      window.dispatchEvent(new CustomEvent('nexpay_auth_login'));
     } catch (err: any) {
-      setError(err.message || 'Login failed.');
+      setError(err.message || 'Sign in failed.');
       throw err;
     } finally {
       setLoading(false);
     }
   };
 
-  const register = async (payload: { email: string; password: string; fullName: string }) => {
+  const register = async (payload: { email: string; password: string; fullName: string; role?: 'Customer' | 'Merchant' }) => {
     try {
       setLoading(true);
       setError(null);
       await registerUseCase.execute(payload);
+      setSessionExpired(false);
       await refreshUser();
+      window.dispatchEvent(new CustomEvent('nexpay_auth_login'));
     } catch (err: any) {
       setError(err.message || 'Registration failed.');
       throw err;
@@ -84,19 +101,24 @@ export const useAuthViewModel = () => {
   const logout = () => {
     TokenStorage.clear();
     setUser(null);
-    window.dispatchEvent(new Event('nexpay_auth_logout'));
+    setSessionExpired(false);
+    window.dispatchEvent(new CustomEvent('nexpay_auth_logout', { detail: { expired: false } }));
   };
+
+  const clearError = () => setError(null);
+  const clearSessionExpired = () => setSessionExpired(false);
 
   return {
     user,
     isAuthenticated: !!user,
     loading,
     error,
+    sessionExpired,
     login,
     register,
     logout,
     refreshUser,
-    clearError: () => setError(null),
+    clearError,
+    clearSessionExpired,
   };
 };
-

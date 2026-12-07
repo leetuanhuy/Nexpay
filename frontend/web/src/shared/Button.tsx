@@ -18,20 +18,21 @@ export const Button: React.FC<ButtonProps> = ({
   className = '',
   ...props
 }) => {
-  const baseStyles = 'inline-flex items-center justify-center font-bold rounded-xl transition cursor-pointer select-none disabled:opacity-50 disabled:cursor-not-allowed';
+  const baseStyles =
+    'inline-flex items-center justify-center font-semibold rounded-[10px] transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed';
 
   const sizeStyles = {
-    sm: 'px-3 py-1.5 text-xs space-x-1.5',
-    md: 'px-4 py-2.5 text-xs sm:text-sm space-x-2',
-    lg: 'px-6 py-3 text-sm sm:text-base space-x-2.5',
+    sm: 'h-9 px-3 text-[13px] gap-1.5',
+    md: 'h-11 px-4 text-sm gap-2',
+    lg: 'h-12 px-5 text-sm sm:text-base gap-2',
   };
 
   const variantStyles = {
-    primary: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-[0.98]',
-    secondary: 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 active:scale-[0.98]',
-    outline: 'border border-slate-700 hover:border-emerald-500/50 text-slate-300 hover:text-white bg-transparent active:scale-[0.98]',
-    danger: 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 active:scale-[0.98]',
-    ghost: 'hover:bg-slate-800/80 text-slate-400 hover:text-white',
+    primary: 'bg-blue-700 hover:bg-blue-800 active:bg-blue-900 text-white',
+    secondary: 'bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-800 border border-slate-200',
+    outline: 'bg-transparent hover:bg-slate-100 text-slate-700 border border-slate-300',
+    danger: 'bg-red-50 hover:bg-red-100 text-red-700 border border-red-200',
+    ghost: 'bg-transparent hover:bg-slate-100 text-slate-600 hover:text-slate-900',
   };
 
   return (
@@ -40,9 +41,8 @@ export const Button: React.FC<ButtonProps> = ({
       className={`${baseStyles} ${sizeStyles[size]} ${variantStyles[variant]} ${className}`}
       {...props}
     >
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : icon}
+      {loading ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : icon}
       <span>{children}</span>
     </button>
   );
 };
-

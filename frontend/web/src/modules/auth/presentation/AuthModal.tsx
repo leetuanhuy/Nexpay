@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Mail, Lock, User as UserIcon, ArrowRight, Sparkles, AlertCircle } from 'lucide-react';
+import { Mail, Lock, User as UserIcon, ArrowRight, AlertCircle, ShieldAlert } from 'lucide-react';
 import { Modal } from '../../../shared/Modal';
 import { Button } from '../../../shared/Button';
 import { useAuthViewModel } from './useAuthViewModel';
@@ -8,13 +8,21 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
+  sessionExpired?: boolean;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  sessionExpired = false,
+}) => {
   const [isRegister, setIsRegister] = useState<boolean>(false);
-  const [email, setEmail] = useState<string>('docker.test@nexpay.com');
-  const [password, setPassword] = useState<string>('SecurePassword123!');
-  const [fullName, setFullName] = useState<string>('Nguyen Tuan Huy');
+  const [role, setRole] = useState<'Customer' | 'Merchant'>('Customer');
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [fullName, setFullName] = useState<string>('');
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const { login, register, loading, error, clearError } = useAuthViewModel();
 
@@ -22,147 +30,208 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setValidationError(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setValidationError('Please enter a valid email address.');
+      return;
+    }
+    if (password.length < 6) {
+      setValidationError('Password must be at least 6 characters.');
+      return;
+    }
+    if (isRegister && fullName.trim().length < 2) {
+      setValidationError('Please enter your full name.');
+      return;
+    }
+
     try {
       if (isRegister) {
-        await register({ email, password, fullName });
+        await register({ email: trimmedEmail, password, fullName: fullName.trim(), role });
       } else {
-        await login({ email, password });
+        await login({ email: trimmedEmail, password });
       }
       onSuccess?.();
       onClose();
     } catch {
-      // Error handled in hook
+      // Handled by useAuthViewModel
     }
   };
 
-  const handleQuickDemo = () => {
-    setEmail('demo.user@nexpay.com');
-    setPassword('SecurePassword123!');
-    setFullName('Demo FinTech User');
+  const handleQuickAdmin = () => {
+    setIsRegister(false);
+    setEmail('admin@nexpay.vn');
+    setPassword('Password123!');
+    setValidationError(null);
+    clearError();
   };
 
+  const displayError = validationError || error;
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth="md">
-      {/* Tab Switcher */}
-      <div className="flex p-1 bg-slate-800/80 rounded-2xl mb-6">
-        <button
-          type="button"
-          onClick={() => {
-            setIsRegister(false);
-            clearError();
-          }}
-          className={`flex-1 py-2 text-xs font-bold rounded-xl transition cursor-pointer ${
-            !isRegister ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Sign In
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setIsRegister(true);
-            clearError();
-          }}
-          className={`flex-1 py-2 text-xs font-bold rounded-xl transition cursor-pointer ${
-            isRegister ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Open Digital Wallet
-        </button>
-      </div>
-
-      {/* Header */}
-      <div className="mb-5 text-center">
-        <h3 className="text-xl font-bold text-white">
-          {isRegister ? 'Create Nexpay Account' : 'Welcome to Nexpay'}
-        </h3>
-        <p className="text-xs text-slate-400 mt-1">
-          {isRegister
-            ? 'Publishes RabbitMQ UserRegistered event to auto-provision your digital wallet.'
-            : 'Access your double-entry ledger, digital wallet, and Saga checkout.'}
-        </p>
-      </div>
-
-      {/* Form */}
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center space-x-2">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidth="md"
+      title={isRegister ? 'Create Nexpay Account' : 'Sign in to Nexpay'}
+      description={
+        isRegister
+          ? 'A personal VND wallet is automatically provisioned on registration.'
+          : 'Access your digital wallet, VietQR deposits, and transaction ledger.'
+      }
+    >
+      <div className="space-y-4">
+        {sessionExpired && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[13px] flex items-start gap-2.5">
+            <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>Your authentication session has expired. Please sign in again to continue.</span>
           </div>
         )}
 
-        {isRegister && (
+        <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => {
+              setIsRegister(false);
+              setValidationError(null);
+              clearError();
+            }}
+            className={`py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
+              !isRegister ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsRegister(true);
+              setValidationError(null);
+              clearError();
+            }}
+            className={`py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
+              isRegister ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Create account
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {displayError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{displayError}</span>
+            </div>
+          )}
+
+          {isRegister && (
+            <>
+              <div>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+                  Account role
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRole('Customer')}
+                    className={`py-2 px-3 rounded-[10px] text-xs font-semibold border transition cursor-pointer ${
+                      role === 'Customer'
+                        ? 'bg-blue-50 text-blue-800 border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Customer (Buyer &amp; Wallet)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRole('Merchant')}
+                    className={`py-2 px-3 rounded-[10px] text-xs font-semibold border transition cursor-pointer ${
+                      role === 'Merchant'
+                        ? 'bg-blue-50 text-blue-800 border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Merchant (Seller Studio)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+                  Full name
+                </label>
+              <div className="relative">
+                <UserIcon className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Nguyen Van A"
+                  className="w-full h-11 pl-10 pr-4 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 transition"
+                />
+              </div>
+            </div>
+            </>
+          )}
+
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">Full Name</label>
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Email address
+            </label>
             <div className="relative">
-              <UserIcon className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+              <Mail className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
               <input
-                type="text"
+                type="email"
                 required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Nguyen Tuan Huy"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-emerald-500 transition"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                className="w-full h-11 pl-10 pr-4 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 transition"
               />
             </div>
           </div>
-        )}
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-300 mb-1">Email Address</label>
-          <div className="relative">
-            <Mail className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="user@nexpay.com"
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-            />
+          <div>
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Password
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full h-11 pl-10 pr-4 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 transition"
+              />
+            </div>
           </div>
-        </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-300 mb-1">Password</label>
-          <div className="relative">
-            <Lock className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••••••"
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-            />
+          <div className="pt-2 space-y-2.5">
+            <Button
+              type="submit"
+              loading={loading}
+              className="w-full"
+              size="lg"
+              icon={<ArrowRight className="h-4 w-4" />}
+            >
+              {isRegister ? 'Create account & wallet' : 'Sign in'}
+            </Button>
+
+            <button
+              type="button"
+              onClick={handleQuickAdmin}
+              className="w-full py-2 text-[13px] text-slate-500 hover:text-blue-700 font-medium transition cursor-pointer"
+            >
+              Fill seeded Admin account (admin@nexpay.vn)
+            </button>
           </div>
-        </div>
-
-        <div className="pt-2">
-          <Button
-            type="submit"
-            loading={loading}
-            className="w-full"
-            icon={<ArrowRight className="h-4 w-4" />}
-          >
-            {isRegister ? 'Register & Provision Wallet' : 'Sign In to Wallet'}
-          </Button>
-        </div>
-      </form>
-
-      {/* Quick Demo Fill */}
-      <div className="mt-5 pt-4 border-t border-slate-800 text-center">
-        <button
-          type="button"
-          onClick={handleQuickDemo}
-          className="text-xs text-slate-400 hover:text-emerald-400 flex items-center justify-center space-x-1.5 mx-auto transition cursor-pointer"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-          <span>Use Sample Demo Credentials</span>
-        </button>
+        </form>
       </div>
     </Modal>
   );
 };
-

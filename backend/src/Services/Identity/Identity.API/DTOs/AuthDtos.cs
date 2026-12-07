@@ -4,7 +4,8 @@ public record RegisterRequest(
     string Email,
     string Password,
     string FullName,
-    string? PhoneNumber = null
+    string? PhoneNumber = null,
+    string? Role = "Customer"
 );
 
 public record LoginRequest(
@@ -22,6 +23,20 @@ public record UserDto(
     string FullName,
     string Role,
     string Status
+);
+
+public record AdminUserDto(
+    Guid Id,
+    string Email,
+    string FullName,
+    string Role,
+    string Status,
+    DateTime CreatedAtUtc
+);
+
+public record UpdateUserRoleStatusRequest(
+    string? Role = null,
+    string? Status = null
 );
 
 public record AuthResponse(
