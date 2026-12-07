@@ -19,6 +19,10 @@ IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = N'Nexpay_PaymentDb')
     CREATE DATABASE Nexpay_PaymentDb;
 GO
 
+IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = N'Nexpay_OrderDb')
+    CREATE DATABASE Nexpay_OrderDb;
+GO
+
 -- =========================================================================
 -- 2. SCHEMA: Nexpay_IdentityDb
 -- =========================================================================
@@ -126,6 +130,28 @@ BEGIN
         StatusCode INT NOT NULL,
         CreatedAtUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
     );
+END
+GO
+
+-- Bảng Yêu cầu rút tiền (Withdrawal / Payout Requests)
+IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='WithdrawalRequests' AND xtype='U')
+BEGIN
+    CREATE TABLE WithdrawalRequests (
+        Id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+        UserId UNIQUEIDENTIFIER NOT NULL,
+        WalletId UNIQUEIDENTIFIER NOT NULL,
+        Amount DECIMAL(18, 4) NOT NULL,
+        BankName NVARCHAR(100) NOT NULL,
+        AccountNumber NVARCHAR(50) NOT NULL,
+        AccountHolder NVARCHAR(150) NOT NULL,
+        Status NVARCHAR(30) NOT NULL DEFAULT 'Pending', -- Pending, Approved, Rejected
+        AdminNote NVARCHAR(500) NULL,
+        CreatedAtUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        ProcessedAtUtc DATETIME2 NULL,
+        CONSTRAINT FK_WithdrawalRequests_Wallets FOREIGN KEY (WalletId) REFERENCES Wallets(Id)
+    );
+    CREATE INDEX IX_WithdrawalRequests_UserId ON WithdrawalRequests(UserId);
+    CREATE INDEX IX_WithdrawalRequests_Status ON WithdrawalRequests(Status);
 END
 GO
 
@@ -451,6 +477,7 @@ BEGIN
         Id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
         OrderCode NVARCHAR(50) NOT NULL UNIQUE,
         UserId UNIQUEIDENTIFIER NOT NULL,
+        CommerceOrderId UNIQUEIDENTIFIER NULL,
         Amount DECIMAL(18, 4) NOT NULL,
         Currency NVARCHAR(3) NOT NULL DEFAULT 'VND',
         Status NVARCHAR(50) NOT NULL DEFAULT 'Pending', -- Pending, Processing, Completed, Failed, Cancelled
@@ -458,7 +485,7 @@ BEGIN
         FailureReason NVARCHAR(500) NULL,
         CreatedAtUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
         UpdatedAtUtc DATETIME2 NULL,
-        OrderType NVARCHAR(50) NOT NULL DEFAULT 'Checkout', -- Checkout, TopUp
+        OrderType NVARCHAR(50) NOT NULL DEFAULT 'Checkout', -- Checkout, TopUp, CommercePayment
         PaymentMethod NVARCHAR(50) NOT NULL DEFAULT 'InternalWallet', -- InternalWallet, VietQR, PayOS
         ExternalTransactionId NVARCHAR(100) NULL,
         QrCodeUrl NVARCHAR(1000) NULL,
@@ -467,6 +494,12 @@ BEGIN
     );
     CREATE INDEX IX_PaymentOrders_UserId ON PaymentOrders(UserId);
     CREATE INDEX IX_PaymentOrders_OrderCode ON PaymentOrders(OrderCode);
+    CREATE INDEX IX_PaymentOrders_CommerceOrderId ON PaymentOrders(CommerceOrderId);
+END
+ELSE IF COL_LENGTH('PaymentOrders', 'CommerceOrderId') IS NULL
+BEGIN
+    ALTER TABLE PaymentOrders ADD CommerceOrderId UNIQUEIDENTIFIER NULL;
+    CREATE INDEX IX_PaymentOrders_CommerceOrderId ON PaymentOrders(CommerceOrderId);
 END
 GO
 
@@ -497,6 +530,101 @@ BEGIN
         Error NVARCHAR(MAX) NULL
     );
     CREATE INDEX IX_OutboxMessages_ProcessedOnUtc ON OutboxMessages(ProcessedOnUtc);
+END
+GO
+
+-- =========================================================================
+-- 5. SCHEMA: Nexpay_OrderDb (Commerce / Purchasing Bounded Context)
+-- =========================================================================
+USE Nexpay_OrderDb;
+GO
+
+IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='CommerceOrders' AND xtype='U')
+BEGIN
+    CREATE TABLE CommerceOrders (
+        Id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+        OrderCode NVARCHAR(50) NOT NULL UNIQUE,
+        UserId UNIQUEIDENTIFIER NOT NULL,
+        MerchantId UNIQUEIDENTIFIER NULL,
+        TotalAmount DECIMAL(18, 4) NOT NULL,
+        Currency NVARCHAR(3) NOT NULL DEFAULT 'VND',
+        Status NVARCHAR(50) NOT NULL DEFAULT 'AwaitingPayment', -- AwaitingPayment, Paid, PaymentFailed, Cancelled
+        FulfillmentStatus NVARCHAR(50) NOT NULL DEFAULT 'Unfulfilled', -- Unfulfilled, Preparing, Shipping, Delivered
+        SettlementStatus NVARCHAR(50) NOT NULL DEFAULT 'None', -- None, PendingSettlement, Settled, Refunded
+        RefundStatus NVARCHAR(50) NOT NULL DEFAULT 'None', -- None, Requested, Approved, Rejected
+        RefundReason NVARCHAR(500) NULL,
+        PaymentOrderId UNIQUEIDENTIFIER NULL,
+        PaymentMethod NVARCHAR(50) NULL,
+        FailureReason NVARCHAR(500) NULL,
+        CreatedAtUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAtUtc DATETIME2 NULL
+    );
+    CREATE INDEX IX_CommerceOrders_UserId ON CommerceOrders(UserId);
+    CREATE INDEX IX_CommerceOrders_OrderCode ON CommerceOrders(OrderCode);
+END
+ELSE
+BEGIN
+    IF COL_LENGTH('CommerceOrders', 'FulfillmentStatus') IS NULL
+        ALTER TABLE CommerceOrders ADD FulfillmentStatus NVARCHAR(50) NOT NULL DEFAULT 'Unfulfilled';
+    IF COL_LENGTH('CommerceOrders', 'MerchantId') IS NULL
+        ALTER TABLE CommerceOrders ADD MerchantId UNIQUEIDENTIFIER NULL;
+    IF COL_LENGTH('CommerceOrders', 'SettlementStatus') IS NULL
+        ALTER TABLE CommerceOrders ADD SettlementStatus NVARCHAR(50) NOT NULL DEFAULT 'None';
+    IF COL_LENGTH('CommerceOrders', 'RefundStatus') IS NULL
+        ALTER TABLE CommerceOrders ADD RefundStatus NVARCHAR(50) NOT NULL DEFAULT 'None';
+    IF COL_LENGTH('CommerceOrders', 'RefundReason') IS NULL
+        ALTER TABLE CommerceOrders ADD RefundReason NVARCHAR(500) NULL;
+END
+GO
+
+IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='Products' AND xtype='U')
+BEGIN
+    CREATE TABLE Products (
+        Id NVARCHAR(100) PRIMARY KEY,
+        MerchantId UNIQUEIDENTIFIER NULL,
+        Name NVARCHAR(250) NOT NULL,
+        Category NVARCHAR(100) NOT NULL,
+        Description NVARCHAR(1000) NOT NULL,
+        Price DECIMAL(18, 4) NOT NULL,
+        Stock INT NOT NULL DEFAULT 25,
+        ImageUrl NVARCHAR(1000) NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAtUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAtUtc DATETIME2 NULL
+    );
+
+    INSERT INTO Products (Id, MerchantId, Name, Category, Description, Price, Stock, ImageUrl, IsActive)
+    VALUES
+        ('prod-iphone-16', NULL, N'Apple iPhone 16 Pro Max 256GB', N'Electronics', N'Grade 5 titanium design, A18 Pro chip, and 48MP Fusion camera.', 34990000, 15, N'https://images.unsplash.com/photo-1695048133142-1a20484d2569?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-macbook-air-m3', NULL, N'MacBook Air 13" M3 16GB/512GB', N'Electronics', N'Featherlight aluminum laptop powered by Apple M3 with all-day battery.', 31990000, 12, N'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-sony-wh1000xm5', NULL, N'Sony WH-1000XM5 Wireless', N'Audio', N'Industry-leading noise cancellation with 30-hour battery life.', 7490000, 30, N'https://images.unsplash.com/photo-1546435770-a3e426bf472b?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-airpods-pro-2', NULL, N'Apple AirPods Pro (2nd Gen, USB-C)', N'Audio', N'Adaptive Audio, active noise cancellation, and MagSafe charging case.', 5790000, 40, N'https://images.unsplash.com/photo-1600294037681-c80b4cb5b434?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-keychron-q1', NULL, N'Keychron Q1 Pro Mechanical Keyboard', N'Electronics', N'CNC aluminum wireless mechanical keyboard with hot-swappable switches.', 4290000, 20, N'https://images.unsplash.com/photo-1587829741301-dc798b83add3?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-cloud-pro', NULL, N'Nexpay Business Plan (1 Month)', N'SaaS', N'Multi-user invoicing, payment links, and automated ledger exports.', 490000, 999, N'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-team-workspace', NULL, N'Nexpay Team Workspace (Annual)', N'SaaS', N'Unlimited team seats, role-based approvals, and priority settlement.', 4900000, 999, N'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=900&q=80', 1),
+        ('prod-coffee-voucher', NULL, N'Partner Coffee Gift Voucher', N'Voucher', N'Redeemable at 120+ specialty coffee shops nationwide.', 55000, 200, N'https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=900&q=80', 1);
+END
+GO
+
+-- Bind unowned seeded products to default demo Merchant (merchant@nexpay.vn)
+UPDATE Products
+SET MerchantId = 'FE877A0E-8261-4510-BFB9-E5A882F59699'
+WHERE MerchantId IS NULL;
+GO
+
+IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='CommerceOrderItems' AND xtype='U')
+BEGIN
+    CREATE TABLE CommerceOrderItems (
+        Id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+        CommerceOrderId UNIQUEIDENTIFIER NOT NULL,
+        ProductId NVARCHAR(100) NOT NULL,
+        ProductName NVARCHAR(250) NOT NULL,
+        UnitPrice DECIMAL(18, 4) NOT NULL,
+        Quantity INT NOT NULL,
+        LineTotal DECIMAL(18, 4) NOT NULL,
+        CONSTRAINT FK_CommerceOrderItems_CommerceOrders FOREIGN KEY (CommerceOrderId) REFERENCES CommerceOrders(Id) ON DELETE CASCADE
+    );
+    CREATE INDEX IX_CommerceOrderItems_CommerceOrderId ON CommerceOrderItems(CommerceOrderId);
 END
 GO
 

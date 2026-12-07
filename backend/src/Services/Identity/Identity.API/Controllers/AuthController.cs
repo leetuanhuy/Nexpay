@@ -49,8 +49,15 @@ public class AuthController : ControllerBase
             return BadRequest(new { error = $"Email '{request.Email}' is already registered." });
         }
 
+        var normalizedRole = request.Role?.Trim() switch
+        {
+            "Merchant" => "Merchant",
+            "Partner" => "Partner",
+            _ => "Customer"
+        };
+
         var passwordHash = _passwordHasher.HashPassword(request.Password);
-        var user = UserEntity.Create(normalizedEmail, passwordHash, request.FullName, request.PhoneNumber);
+        var user = UserEntity.Create(normalizedEmail, passwordHash, request.FullName, request.PhoneNumber, normalizedRole);
 
         await _context.Users.AddAsync(user, ct);
 
@@ -219,5 +226,53 @@ public class AuthController : ControllerBase
             email = user.Email,
             fullName = user.FullName
         });
+    }
+
+    /// <summary>
+    /// Admin: List all users with roles and statuses
+    /// </summary>
+    [Authorize(Roles = "Admin")]
+    [HttpGet("admin/users")]
+    public async Task<IActionResult> AdminListUsers(CancellationToken ct)
+    {
+        var users = await _context.Users
+            .OrderByDescending(u => u.CreatedAtUtc)
+            .Select(u => new AdminUserDto(u.Id, u.Email, u.FullName, u.Role, u.Status, u.CreatedAtUtc))
+            .ToListAsync(ct);
+
+        return Ok(users);
+    }
+
+    /// <summary>
+    /// Admin: Update user role (Customer, Merchant, Admin, Partner) or status (Active, Suspended)
+    /// </summary>
+    [Authorize(Roles = "Admin")]
+    [HttpPut("admin/users/{userId:guid}")]
+    public async Task<IActionResult> AdminUpdateUser(Guid userId, [FromBody] UpdateUserRoleStatusRequest request, CancellationToken ct)
+    {
+        var user = await _context.Users.FindAsync(new object[] { userId }, ct);
+        if (user == null)
+        {
+            return NotFound(new { error = "User not found." });
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Role))
+        {
+            var validRoles = new[] { "Customer", "Merchant", "Admin", "Partner", "User" };
+            if (!validRoles.Contains(request.Role))
+                return BadRequest(new { error = "Invalid role." });
+            user.UpdateRole(request.Role);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Status))
+        {
+            var validStatuses = new[] { "Active", "Suspended" };
+            if (!validStatuses.Contains(request.Status))
+                return BadRequest(new { error = "Invalid status." });
+            user.UpdateStatus(request.Status);
+        }
+
+        await _context.SaveChangesAsync(ct);
+        return Ok(new AdminUserDto(user.Id, user.Email, user.FullName, user.Role, user.Status, user.CreatedAtUtc));
     }
 }

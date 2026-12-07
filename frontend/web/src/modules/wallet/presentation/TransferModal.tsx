@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Send,
   CheckCircle2,
   AlertCircle,
   ArrowRight,
+  ArrowLeft,
   UserCheck,
   Search,
-  History,
-  ShieldCheck,
   ClipboardPaste,
 } from 'lucide-react';
 import { Modal } from '../../../shared/Modal';
@@ -18,6 +17,7 @@ import { HttpAuthRepository } from '../../auth/infrastructure/HttpAuthRepository
 import { defaultHttpClient } from '../../../core/http/HttpClient';
 import { LookupRecipientUseCase } from '../../auth/application/LookupRecipientUseCase';
 import type { RecipientInfo } from '../../auth/domain/IAuthRepository';
+import type { WalletTransferResult } from '../domain/IWalletRepository';
 
 interface TransferModalProps {
   isOpen: boolean;
@@ -41,13 +41,16 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   initialAmount,
   onSuccess,
 }) => {
+  const [step, setStep] = useState<'form' | 'confirm' | 'result'>('form');
   const [query, setQuery] = useState<string>('');
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null);
   const [lookingUp, setLookingUp] = useState<boolean>(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [amount, setAmount] = useState<number>(initialAmount || 50000);
   const [description, setDescription] = useState<string>('P2P Wallet Transfer');
-  const [success, setSuccess] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [transferResult, setTransferResult] = useState<WalletTransferResult | null>(null);
+
   const [recentContacts, setRecentContacts] = useState<RecipientInfo[]>(() => {
     try {
       const stored = localStorage.getItem(RECENT_KEY);
@@ -59,48 +62,57 @@ export const TransferModal: React.FC<TransferModalProps> = ({
 
   const { transfer, loading, error } = useWalletViewModel();
 
+  const lookupByQuery = useCallback(
+    async (searchText: string) => {
+      if (!searchText.trim()) return;
+      try {
+        setLookingUp(true);
+        setLookupError(null);
+        const authRepo = new HttpAuthRepository(defaultHttpClient);
+        const useCase = new LookupRecipientUseCase(authRepo);
+        const res = await useCase.execute(searchText);
+
+        if (currentUserId && res.id.toLowerCase() === currentUserId.toLowerCase()) {
+          setLookupError('You cannot transfer money to your own wallet.');
+          setRecipient(null);
+          return;
+        }
+
+        setRecipient(res);
+      } catch (err: any) {
+        setLookupError(err.message || 'Recipient not found. Check email or User ID.');
+        setRecipient(null);
+      } finally {
+        setLookingUp(false);
+      }
+    },
+    [currentUserId]
+  );
+
   useEffect(() => {
-    if (initialRecipient) {
-      setRecipient(initialRecipient);
-      setQuery(initialRecipient.email);
+    if (isOpen) {
+      setStep('form');
+      setFormError(null);
+      setTransferResult(null);
+      if (initialRecipient?.email) {
+        setQuery(initialRecipient.email);
+        if (!initialRecipient.id) {
+          lookupByQuery(initialRecipient.email);
+        } else {
+          setRecipient(initialRecipient);
+        }
+      }
+      if (initialAmount) {
+        setAmount(initialAmount);
+      }
     }
-    if (initialAmount) {
-      setAmount(initialAmount);
-    }
-  }, [initialRecipient, initialAmount]);
+  }, [isOpen, initialRecipient, initialAmount, lookupByQuery]);
 
   if (!isOpen) return null;
 
-  const handleLookup = async (e?: React.FormEvent) => {
+  const handleLookupSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!query.trim()) return;
-
-    try {
-      setLookingUp(true);
-      setLookupError(null);
-      const authRepo = new HttpAuthRepository(defaultHttpClient);
-      const useCase = new LookupRecipientUseCase(authRepo);
-      const res = await useCase.execute(query);
-
-      if (currentUserId && res.id.toLowerCase() === currentUserId.toLowerCase()) {
-        setLookupError('You cannot transfer money to your own wallet.');
-        setRecipient(null);
-        return;
-      }
-
-      setRecipient(res);
-    } catch (err: any) {
-      setLookupError(err.message || 'Recipient not found. Check email or User ID.');
-      setRecipient(null);
-    } finally {
-      setLookingUp(false);
-    }
-  };
-
-  const selectRecent = (contact: RecipientInfo) => {
-    setRecipient(contact);
-    setQuery(contact.email);
-    setLookupError(null);
+    await lookupByQuery(query);
   };
 
   const handleParseQrOrLink = async () => {
@@ -109,62 +121,60 @@ export const TransferModal: React.FC<TransferModalProps> = ({
       if (!text || !text.trim()) return;
 
       let emailOrId = text.trim();
-      let transferAmount: number | null = null;
-      let transferNote: string | null = null;
-
-      // Check if JSON QR payload
       if (text.startsWith('{') && text.includes('nexpay')) {
         try {
           const parsed = JSON.parse(text);
           emailOrId = parsed.receiverEmail || parsed.receiverId;
-          if (parsed.amount) transferAmount = Number(parsed.amount);
-          if (parsed.note) transferNote = parsed.note;
+          if (parsed.amount) setAmount(Number(parsed.amount));
+          if (parsed.note) setDescription(parsed.note);
         } catch {
-          // ignore
+          // Ignore JSON parse fallback
         }
       } else if (text.includes('transferTo=')) {
         try {
           const url = new URL(text);
-          const to = url.searchParams.get('transferTo');
+          emailOrId = url.searchParams.get('transferTo') || emailOrId;
           const amt = url.searchParams.get('amount');
-          if (to) emailOrId = to;
-          if (amt) transferAmount = Number(amt);
+          if (amt) setAmount(Number(amt));
         } catch {
-          // ignore
+          // Ignore URL parse fallback
         }
       }
 
       setQuery(emailOrId);
-      if (transferAmount) setAmount(transferAmount);
-      if (transferNote) setDescription(transferNote);
-
-      setLookingUp(true);
-      setLookupError(null);
-      const authRepo = new HttpAuthRepository(defaultHttpClient);
-      const useCase = new LookupRecipientUseCase(authRepo);
-      const res = await useCase.execute(emailOrId);
-
-      if (currentUserId && res.id.toLowerCase() === currentUserId.toLowerCase()) {
-        setLookupError('You cannot transfer money to your own wallet.');
-        setRecipient(null);
-      } else {
-        setRecipient(res);
-      }
+      await lookupByQuery(emailOrId);
     } catch (err: any) {
-      setLookupError('Unable to parse clipboard: ' + (err.message || 'Check clipboard.'));
-    } finally {
-      setLookingUp(false);
+      setLookupError('Unable to read clipboard: ' + (err.message || 'Permission denied.'));
     }
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
+  const handleProceedToConfirm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipient) return;
+    setFormError(null);
 
+    if (!recipient || !recipient.id) {
+      setFormError('Please look up and verify a valid recipient first.');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setFormError('Transfer amount must be greater than zero.');
+      return;
+    }
+    if (amount > currentBalance) {
+      setFormError('Insufficient available balance for this transfer.');
+      return;
+    }
+
+    setStep('confirm');
+  };
+
+  const handleConfirmSend = async () => {
+    if (!recipient) return;
+    setFormError(null);
     try {
-      await transfer(recipient.id, amount, description);
-      
-      // Save to recent contacts
+      const result = await transfer(recipient.id, amount, description.trim() || 'P2P Wallet Transfer');
+      setTransferResult(result);
+
       const updated = [recipient, ...recentContacts.filter((c) => c.id !== recipient.id)].slice(0, 5);
       setRecentContacts(updated);
       try {
@@ -173,234 +183,289 @@ export const TransferModal: React.FC<TransferModalProps> = ({
         // Ignore
       }
 
-      setSuccess(true);
-      setTimeout(() => {
-        setSuccess(false);
-        onSuccess?.();
-        onClose();
-      }, 1500);
+      setStep('result');
+      onSuccess?.();
     } catch {
-      // Handled in VM
+      // Handled by useWalletViewModel
     }
   };
 
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth="md">
-      {/* Header */}
-      <div className="flex items-center space-x-3 pb-4 border-b border-slate-800 mb-5">
-        <div className="p-2.5 rounded-2xl bg-teal-500/10 text-teal-400 border border-teal-500/20">
-          <Send className="h-6 w-6" />
-        </div>
-        <div>
-          <h3 className="text-base font-bold text-white">Peer-to-Peer (P2P) Wallet Transfer</h3>
-          <p className="text-xs text-slate-400">Atomic double-entry transaction via sp_TransferWallet</p>
-        </div>
-      </div>
+  const displayError = formError || error;
 
-      {success ? (
-        <div className="py-8 text-center flex flex-col items-center animate-fade-in space-y-3">
-          <div className="h-16 w-16 rounded-full bg-teal-500/20 border border-teal-500/40 text-teal-400 flex items-center justify-center animate-bounce">
-            <CheckCircle2 className="h-10 w-10" />
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidth="md"
+      title={
+        step === 'confirm'
+          ? 'Review & confirm transfer'
+          : step === 'result'
+          ? 'Transfer receipt'
+          : 'Send money (P2P)'
+      }
+      description={
+        step === 'confirm'
+          ? 'Verify the recipient and amount carefully before submitting.'
+          : 'Instant wallet-to-wallet transfer within Nexpay.'
+      }
+    >
+      {step === 'result' && transferResult && recipient && (
+        <div className="py-4 space-y-5">
+          <div className="text-center space-y-2">
+            <div className="h-12 w-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h4 className="text-lg font-semibold text-slate-900">Transfer completed</h4>
+            <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
+              {CurrencyFormatter.formatVND(transferResult.amount)}
+            </p>
           </div>
-          <h4 className="text-lg font-black text-white">Transfer Completed!</h4>
-          <p className="text-xs text-slate-400 max-w-xs">
-            Successfully transferred{' '}
-            <span className="font-bold text-teal-400 font-mono">
-              {CurrencyFormatter.formatVND(amount)}
-            </span>{' '}
-            to <span className="font-bold text-white">{recipient?.fullName}</span>.
-          </p>
+
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-[13px]">
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500">Recipient</span>
+              <span className="font-medium text-slate-900 text-right">{recipient.fullName}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500">Email</span>
+              <span className="text-slate-700 text-right">{recipient.email}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500">Reference ID</span>
+              <span className="font-mono text-xs text-slate-900 text-right break-all">
+                {transferResult.senderTransactionId}
+              </span>
+            </div>
+            <div className="flex justify-between gap-3 pt-2 border-t border-slate-200">
+              <span className="text-slate-500">New balance</span>
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                {CurrencyFormatter.formatVND(transferResult.senderBalanceAfter)}
+              </span>
+            </div>
+          </div>
+
+          <Button className="w-full" onClick={onClose}>
+            Done
+          </Button>
         </div>
-      ) : (
-        <form onSubmit={handleTransfer} className="space-y-4">
-          {error && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center space-x-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
+      )}
+
+      {step === 'confirm' && recipient && (
+        <div className="space-y-5">
+          {displayError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{displayError}</span>
             </div>
           )}
 
-          {/* Current Available Balance info */}
-          <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-slate-400">Your Available Balance:</span>
-            <span className="font-mono font-bold text-emerald-400">
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-sm">
+            <div>
+              <span className="text-xs text-slate-500 block">Transfer amount</span>
+              <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
+                {CurrencyFormatter.formatVND(amount)}
+              </span>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 space-y-2 text-[13px]">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Recipient</span>
+                <span className="font-semibold text-slate-900">{recipient.fullName}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Recipient email</span>
+                <span className="text-slate-700">{recipient.email}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Note</span>
+                <span className="text-slate-800">{description || '—'}</span>
+              </div>
+              <div className="flex justify-between gap-3 pt-2 border-t border-slate-200">
+                <span className="text-slate-500">Estimated remaining balance</span>
+                <span className="font-mono font-medium text-slate-900 tabular-nums">
+                  {CurrencyFormatter.formatVND(Math.max(0, currentBalance - amount))}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={loading}
+              onClick={() => setStep('form')}
+              icon={<ArrowLeft className="h-4 w-4" />}
+            >
+              Back
+            </Button>
+            <Button
+              type="button"
+              className="flex-1"
+              loading={loading}
+              onClick={handleConfirmSend}
+              icon={<Send className="h-4 w-4" />}
+            >
+              Confirm &amp; send
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {step === 'form' && (
+        <form onSubmit={handleProceedToConfirm} className="space-y-4">
+          {displayError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{displayError}</span>
+            </div>
+          )}
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[13px]">
+            <span className="text-slate-600">Available balance</span>
+            <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {CurrencyFormatter.formatVND(currentBalance)}
             </span>
           </div>
 
-          {/* Step 1: Find Recipient */}
+          {/* Recipient Lookup */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-xs font-semibold text-slate-300">
-                Recipient Email or User ID
+              <label className="text-[13px] font-medium text-slate-700">
+                Recipient email or User ID
               </label>
               <button
                 type="button"
                 onClick={handleParseQrOrLink}
-                className="text-[11px] text-teal-400 hover:text-teal-300 transition flex items-center space-x-1 cursor-pointer font-medium"
-                title="Paste QR payload, Link, or Email from clipboard"
+                className="text-xs text-blue-700 hover:text-blue-800 inline-flex items-center gap-1 font-medium cursor-pointer"
               >
                 <ClipboardPaste className="h-3.5 w-3.5" />
-                <span>Paste QR / Link</span>
+                <span>Paste QR / link</span>
               </button>
             </div>
-            <div className="flex items-center space-x-2">
+
+            <div className="flex gap-2">
               <div className="relative flex-1">
+                <Search className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => {
                     setQuery(e.target.value);
-                    if (recipient && e.target.value !== recipient.email) {
+                    if (recipient && e.target.value.trim().toLowerCase() !== recipient.email.toLowerCase()) {
                       setRecipient(null);
                     }
                   }}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-teal-500 transition"
-                  placeholder="e.g. user@nexpay.vn or GUID"
-                  required
+                  placeholder="recipient@nexpay.com"
+                  className="w-full h-11 pl-10 pr-3 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15"
                 />
               </div>
               <Button
                 type="button"
-                onClick={handleLookup}
-                disabled={lookingUp || !query.trim()}
                 variant="secondary"
-                size="md"
-                className="shrink-0"
-                icon={<Search className="h-4 w-4" />}
+                loading={lookingUp}
+                onClick={() => handleLookupSubmit()}
               >
-                {lookingUp ? 'Finding...' : 'Check'}
+                Verify
               </Button>
             </div>
 
             {lookupError && (
-              <p className="text-[11px] text-rose-400 mt-1.5 flex items-center space-x-1">
-                <AlertCircle className="h-3 w-3 inline" />
-                <span>{lookupError}</span>
-              </p>
+              <p className="text-xs text-red-700 mt-1.5">{lookupError}</p>
             )}
 
-            {/* Recipient Verified Card */}
-            {recipient && (
-              <div className="mt-2.5 p-3 rounded-2xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-between animate-fade-in">
-                <div className="flex items-center space-x-3">
-                  <div className="h-9 w-9 rounded-xl bg-teal-500/20 text-teal-300 flex items-center justify-center font-bold text-sm">
-                    {recipient.fullName.charAt(0).toUpperCase()}
-                  </div>
-                  <div>
-                    <div className="flex items-center space-x-1.5">
-                      <span className="text-xs font-bold text-white">{recipient.fullName}</span>
-                      <UserCheck className="h-3.5 w-3.5 text-teal-400" />
-                    </div>
-                    <span className="text-[11px] text-slate-400">{recipient.email}</span>
-                  </div>
+            {recipient && recipient.id && (
+              <div className="mt-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5">
+                <UserCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-emerald-950 truncate">
+                    {recipient.fullName}
+                  </p>
+                  <p className="text-xs text-emerald-800 truncate">{recipient.email}</p>
                 </div>
-                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300">
-                  Verified
-                </span>
+              </div>
+            )}
+
+            {recentContacts.length > 0 && !recipient && (
+              <div className="mt-2.5">
+                <span className="text-xs text-slate-500 block mb-1.5">Recent recipients</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {recentContacts.map((c) => (
+                    <button
+                      type="button"
+                      key={c.id}
+                      onClick={() => {
+                        setRecipient(c);
+                        setQuery(c.email);
+                        setLookupError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 transition cursor-pointer"
+                    >
+                      {c.fullName}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
 
-          {/* Recent Contacts quick click */}
-          {recentContacts.length > 0 && !recipient && (
-            <div>
-              <span className="text-[11px] text-slate-500 flex items-center space-x-1 mb-1.5">
-                <History className="h-3 w-3" />
-                <span>Recent Recipients:</span>
-              </span>
-              <div className="flex items-center space-x-2 overflow-x-auto pb-1 scrollbar-thin">
-                {recentContacts.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => selectRecent(c)}
-                    className="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:text-white transition flex items-center space-x-1.5 shrink-0 cursor-pointer"
-                  >
-                    <div className="h-4 w-4 rounded-full bg-teal-500/20 text-teal-300 flex items-center justify-center text-[10px] font-bold">
-                      {c.fullName.charAt(0)}
-                    </div>
-                    <span>{c.fullName}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Amount Presets */}
+          {/* Amount */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-2">Select Amount</label>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-              {PRESET_AMOUNTS.map((val) => (
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Amount (VND)
+            </label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              required
+              value={amount || ''}
+              onChange={(e) => setAmount(Number(e.target.value))}
+              className="w-full h-11 px-4 rounded-[10px] bg-white border border-slate-300 text-base font-semibold text-slate-900 font-mono tabular-nums focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15"
+            />
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {PRESET_AMOUNTS.map((preset) => (
                 <button
-                  key={val}
                   type="button"
-                  onClick={() => setAmount(val)}
-                  className={`py-2 px-1.5 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                    amount === val
-                      ? 'bg-teal-500 text-slate-950 border-teal-400 shadow-md shadow-teal-500/20'
-                      : 'bg-slate-900/80 hover:bg-slate-800 text-slate-300 border-slate-700/80'
+                  key={preset}
+                  onClick={() => setAmount(preset)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-mono font-medium border transition cursor-pointer ${
+                    amount === preset
+                      ? 'bg-blue-50 text-blue-800 border-blue-300'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  {CurrencyFormatter.formatVND(val)}
+                  {CurrencyFormatter.formatVND(preset)}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Custom Amount */}
+          {/* Note */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Custom Amount (VND)</label>
-            <div className="relative">
-              <input
-                type="number"
-                min="1000"
-                step="1000"
-                value={amount}
-                onChange={(e) => setAmount(Math.max(0, parseInt(e.target.value) || 0))}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-sm focus:outline-none focus:border-teal-500 transition"
-                placeholder="Enter transfer amount"
-                required
-              />
-              <span className="absolute right-3.5 top-2.5 text-xs text-slate-400 font-bold">VND</span>
-            </div>
-          </div>
-
-          {/* Transfer Note */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Transfer Note</label>
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Note
+            </label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-teal-500 transition"
-              placeholder="e.g. Lunch split, Coffee, Rent"
-              required
+              placeholder="Transfer note"
+              className="w-full h-11 px-4 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15"
             />
           </div>
 
-          {/* Deadlock Protection Guarantee */}
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center space-x-2 text-[11px] text-slate-400">
-            <ShieldCheck className="h-4 w-4 text-teal-400 shrink-0" />
-            <span>Monotonic lock ordering guarantees zero deadlocks under high concurrency.</span>
-          </div>
-
-          {/* Actions */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-800">
-            <Button type="button" onClick={onClose} variant="ghost" size="md">
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={loading || !recipient || amount <= 0 || amount > currentBalance}
-              variant="primary"
-              size="md"
-              className="bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold"
-              icon={<ArrowRight className="h-4 w-4" />}
-            >
-              {loading ? 'Processing Transfer...' : `Send ${CurrencyFormatter.formatVND(amount)}`}
-            </Button>
-          </div>
+          <Button
+            type="submit"
+            disabled={!recipient || !recipient.id || amount <= 0 || amount > currentBalance}
+            className="w-full"
+            size="lg"
+            icon={<ArrowRight className="h-4 w-4" />}
+          >
+            Review transfer
+          </Button>
         </form>
       )}
     </Modal>

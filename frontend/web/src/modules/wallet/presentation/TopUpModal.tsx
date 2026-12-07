@@ -1,23 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  PlusCircle,
   CheckCircle2,
   AlertCircle,
   ArrowRight,
-  ShieldCheck,
-  QrCode,
   Copy,
   Check,
   Clock,
-  Sparkles,
+  ChevronDown,
+  Terminal,
   RefreshCw,
-  Zap,
-  Building2,
 } from 'lucide-react';
 import { Modal } from '../../../shared/Modal';
 import { Button } from '../../../shared/Button';
+import { Badge } from '../../../shared/Badge';
 import { CurrencyFormatter } from '../../../core/utils/formatters';
-import { useWalletViewModel } from './useWalletViewModel';
 import { HttpPaymentRepository } from '../../payment/infrastructure/HttpPaymentRepository';
 import { CreateTopUpOrderUseCase } from '../../payment/application/CreateTopUpOrderUseCase';
 import { SimulatePaymentWebhookUseCase } from '../../payment/application/SimulatePaymentWebhookUseCase';
@@ -33,70 +29,73 @@ interface TopUpModalProps {
 const PRESET_AMOUNTS = [50000, 100000, 200000, 500000, 1000000, 2000000];
 
 export const TopUpModal: React.FC<TopUpModalProps> = ({ isOpen, onClose, onSuccess }) => {
-  const [step, setStep] = useState<'form' | 'vietqr' | 'success'>('form');
+  const [step, setStep] = useState<'form' | 'vietqr' | 'success' | 'expired'>('form');
+  const [channel, setChannel] = useState<'VietQR' | 'VNPAY'>('VietQR');
   const [amount, setAmount] = useState<number>(100000);
-  const [description, setDescription] = useState<string>('Online Wallet Deposit');
-  const [method, setMethod] = useState<'vietqr' | 'instant'>('vietqr');
+  const [description, setDescription] = useState<string>('Wallet Top-Up');
+  const [submitting, setSubmitting] = useState<boolean>(false);
   const [topUpData, setTopUpData] = useState<TopUpOrderResponse | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [simulating, setSimulating] = useState<boolean>(false);
+  const [showSandbox, setShowSandbox] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [timeLeft, setTimeLeft] = useState<number>(900); // 15 mins in seconds
+  const [timeLeft, setTimeLeft] = useState<number>(900);
 
-  const { topUp, loading } = useWalletViewModel();
-  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Initialize repository & use cases
   const paymentRepo = new HttpPaymentRepository(defaultHttpClient);
   const createTopUpUseCase = new CreateTopUpOrderUseCase(paymentRepo);
   const simulateWebhookUseCase = new SimulatePaymentWebhookUseCase(paymentRepo);
 
-  // Reset modal state on open
   useEffect(() => {
     if (isOpen) {
       setStep('form');
       setTopUpData(null);
       setActionError(null);
       setTimeLeft(900);
-    } else {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      setShowSandbox(false);
+      setSubmitting(false);
+      setSimulating(false);
+    } else if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
     }
   }, [isOpen]);
 
-  // Timer countdown for VietQR
   useEffect(() => {
     if (step !== 'vietqr') return;
-
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
+          setStep('expired');
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
-
     return () => clearInterval(timer);
   }, [step]);
 
-  // Polling fallback while waiting for Webhook IPN
   useEffect(() => {
     if (step !== 'vietqr' || !topUpData) return;
 
-    pollTimerRef.current = setInterval(async () => {
+    const checkStatus = async () => {
       try {
         const res = await paymentRepo.getOrderStatus(topUpData.orderCode);
         if (res.status === 'Completed') {
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
           setStep('success');
           onSuccess?.();
+        } else if (res.status === 'Failed' || res.status === 'Cancelled') {
+          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+          setActionError(`Top-up order ${res.orderCode} ended with status: ${res.status}.`);
         }
       } catch {
-        // Ignore polling errors
+        // Keep polling on transient read errors
       }
-    }, 3000);
+    };
 
+    pollTimerRef.current = setInterval(checkStatus, 3000);
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
@@ -107,38 +106,55 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ isOpen, onClose, onSucce
   const handleCopy = (field: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2000);
+    setTimeout(() => setCopiedField(null), 1800);
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setActionError(null);
 
-    if (amount < 10000) {
-      setActionError('Minimum deposit amount is 10,000 VND.');
+    if (!Number.isFinite(amount) || amount < 10000) {
+      setActionError('Minimum top-up amount is 10,000 VND.');
       return;
     }
 
-    if (method === 'instant') {
-      try {
-        await topUp(amount, description);
+    try {
+      setSubmitting(true);
+      if (channel === 'VNPAY') {
+        const res = await defaultHttpClient.post<{ paymentUrl: string }>('/api/payments/vnpay/create-url', {
+          amount,
+          orderType: 'TopUp',
+          description: description.trim() || 'VNPAY Sandbox Wallet Top-Up',
+          returnUrl: `${window.location.origin}/vnpay-return`,
+        });
+        window.location.href = res.paymentUrl;
+        return;
+      }
+
+      const res = await createTopUpUseCase.execute(amount, 'VietQR', description.trim() || undefined);
+      setTopUpData(res);
+      setStep('vietqr');
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to create top-up order.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleManualStatusCheck = async () => {
+    if (!topUpData) return;
+    setActionError(null);
+    try {
+      const res = await paymentRepo.getOrderStatus(topUpData.orderCode);
+      if (res.status === 'Completed') {
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
         setStep('success');
-        setTimeout(() => {
-          onSuccess?.();
-          onClose();
-        }, 1500);
-      } catch (err: any) {
-        setActionError(err.message || 'Deposit failed');
+        onSuccess?.();
+      } else {
+        setActionError(`Current status from server: ${res.status}. Waiting for bank IPN confirmation.`);
       }
-    } else {
-      // Create real VietQR Top-Up order
-      try {
-        const res = await createTopUpUseCase.execute(amount, 'VietQR', description);
-        setTopUpData(res);
-        setStep('vietqr');
-      } catch (err: any) {
-        setActionError(err.message || 'Failed to create VietQR deposit order');
-      }
+    } catch (err: any) {
+      setActionError(err.message || 'Could not verify order status.');
     }
   };
 
@@ -148,15 +164,17 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ isOpen, onClose, onSucce
     setActionError(null);
     try {
       await simulateWebhookUseCase.execute(topUpData.orderCode);
-      // Wait a moment for RabbitMQ & SignalR to settle
-      setTimeout(() => {
-        setSimulating(false);
+      // Verify actual backend settlement instead of assuming success via timeout
+      const statusRes = await paymentRepo.getOrderStatus(topUpData.orderCode);
+      if (statusRes.status === 'Completed') {
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
         setStep('success');
         onSuccess?.();
-      }, 1000);
+      }
     } catch (err: any) {
+      setActionError(err.message || 'Webhook simulation failed.');
+    } finally {
       setSimulating(false);
-      setActionError(err.message || 'Simulation failed');
     }
   };
 
@@ -167,327 +185,305 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ isOpen, onClose, onSucce
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth={step === 'vietqr' ? 'lg' : 'md'}>
-      {/* Header */}
-      <div className="flex items-center space-x-3 pb-4 border-b border-slate-800 mb-5">
-        <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-          <PlusCircle className="h-6 w-6" />
-        </div>
-        <div>
-          <h3 className="text-base font-bold text-white">Deposit Funds to Wallet</h3>
-          <p className="text-xs text-slate-400">
-            {step === 'vietqr'
-              ? 'Scan VietQR Napas 247 with any banking app'
-              : 'Atomic settlement with Webhook IPN & HMAC-SHA256 signature'}
-          </p>
-        </div>
-      </div>
-
-      {actionError && (
-        <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center space-x-2">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{actionError}</span>
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidth={step === 'vietqr' ? 'lg' : 'md'}
+      title="Top up wallet via VietQR"
+      description={
+        step === 'vietqr'
+          ? 'Transfer the exact amount and reference code. Balance updates after bank IPN confirmation.'
+          : 'Create a VietQR deposit order to fund your Nexpay wallet.'
+      }
+    >
+      {step === 'success' && topUpData && (
+        <div className="py-6 text-center space-y-4">
+          <div className="h-12 w-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="h-6 w-6" />
+          </div>
+          <div>
+            <h4 className="text-lg font-semibold text-slate-900">Top-up confirmed</h4>
+            <p className="text-sm text-slate-600 mt-1">
+              <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                +{CurrencyFormatter.formatVND(topUpData.amount)}
+              </span>{' '}
+              has been settled to your wallet.
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex justify-between">
+            <span>Order reference</span>
+            <span className="font-mono font-semibold text-slate-900">{topUpData.orderCode}</span>
+          </div>
+          <Button className="w-full" onClick={onClose}>
+            Done
+          </Button>
         </div>
       )}
 
-      {/* STEP 1: FORM */}
-      {step === 'form' && (
-        <form onSubmit={handleFormSubmit} className="space-y-4">
-          {/* Method Selection Tabs */}
+      {step === 'expired' && (
+        <div className="py-6 text-center space-y-4">
+          <div className="h-12 w-12 rounded-full bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+            <Clock className="h-6 w-6" />
+          </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-2">Select Deposit Method</label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMethod('vietqr')}
-                className={`p-3 rounded-2xl border text-left transition flex items-start space-x-3 cursor-pointer ${
-                  method === 'vietqr'
-                    ? 'bg-emerald-500/10 border-emerald-500 text-white shadow-lg shadow-emerald-500/10'
-                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
-                }`}
-              >
-                <div
-                  className={`p-2 rounded-xl shrink-0 ${
-                    method === 'vietqr' ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  <QrCode className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-xs font-bold text-white">VietQR Napas 247</span>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                      Real/Sandbox
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Scan via MBBank, VCB, Momo, Techcombank with live Webhook IPN
-                  </p>
-                </div>
-              </button>
+            <h4 className="text-lg font-semibold text-slate-900">QR session expired</h4>
+            <p className="text-sm text-slate-600 mt-1">
+              Please generate a new VietQR code to continue. If you already transferred funds, check Payment Orders for settlement status.
+            </p>
+          </div>
+          <div className="flex gap-2.5">
+            <Button variant="secondary" className="flex-1" onClick={onClose}>
+              Close
+            </Button>
+            <Button className="flex-1" onClick={() => setStep('form')}>
+              Create new order
+            </Button>
+          </div>
+        </div>
+      )}
 
+      {step === 'form' && (
+        <form onSubmit={handleFormSubmit} className="space-y-5">
+          {actionError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Payment channel
+            </label>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setMethod('instant')}
-                className={`p-3 rounded-2xl border text-left transition flex items-start space-x-3 cursor-pointer ${
-                  method === 'instant'
-                    ? 'bg-emerald-500/10 border-emerald-500 text-white shadow-lg shadow-emerald-500/10'
-                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                onClick={() => setChannel('VietQR')}
+                className={`py-2.5 px-3 rounded-[10px] text-xs font-semibold border transition cursor-pointer ${
+                  channel === 'VietQR'
+                    ? 'bg-blue-50 text-blue-800 border-blue-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                <div
-                  className={`p-2 rounded-xl shrink-0 ${
-                    method === 'instant' ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  <Zap className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-xs font-bold text-white">Instant Demo</span>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                      Dev Fast
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Direct stored procedure execution for fast UI testing</p>
-                </div>
+                VietQR (Napas 247)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChannel('VNPAY')}
+                className={`py-2.5 px-3 rounded-[10px] text-xs font-semibold border transition cursor-pointer ${
+                  channel === 'VNPAY'
+                    ? 'bg-blue-50 text-blue-800 border-blue-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                VNPAY Sandbox
               </button>
             </div>
           </div>
 
-          {/* Presets */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-2">Select Amount</label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {PRESET_AMOUNTS.map((val) => (
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Amount (VND)
+            </label>
+            <input
+              type="number"
+              min={10000}
+              step={1000}
+              required
+              value={amount || ''}
+              onChange={(e) => setAmount(Number(e.target.value))}
+              className="w-full h-12 px-4 rounded-[10px] bg-white border border-slate-300 text-lg font-semibold text-slate-900 font-mono tabular-nums focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15"
+            />
+            <div className="grid grid-cols-3 gap-2 mt-2.5">
+              {PRESET_AMOUNTS.map((preset) => (
                 <button
-                  key={val}
                   type="button"
-                  onClick={() => setAmount(val)}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                    amount === val
-                      ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-md shadow-emerald-500/20'
-                      : 'bg-slate-900/80 hover:bg-slate-800 text-slate-300 border-slate-700/80'
+                  key={preset}
+                  onClick={() => setAmount(preset)}
+                  className={`py-2 rounded-lg text-xs font-mono font-medium border transition cursor-pointer ${
+                    amount === preset
+                      ? 'bg-blue-50 text-blue-800 border-blue-300'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  {CurrencyFormatter.formatVND(val)}
+                  {CurrencyFormatter.formatVND(preset)}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Custom Amount */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Custom Amount (VND)</label>
-            <div className="relative">
-              <input
-                type="number"
-                min="10000"
-                step="10000"
-                value={amount}
-                onChange={(e) => setAmount(Math.max(0, parseInt(e.target.value) || 0))}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-sm focus:outline-none focus:border-emerald-500 transition"
-                placeholder="Enter deposit amount"
-                required
-              />
-              <span className="absolute right-3.5 top-2.5 text-xs text-slate-400 font-bold">VND</span>
-            </div>
-          </div>
-
-          {/* Reference Note */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Reference Note</label>
+            <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+              Note (optional)
+            </label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-emerald-500 transition"
-              placeholder="e.g. Salary, ATM Deposit, Testing"
-              required
+              placeholder="Wallet Top-Up"
+              className="w-full h-11 px-4 rounded-[10px] bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15"
             />
           </div>
 
-          {/* Security Guarantee Badge */}
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center space-x-2 text-[11px] text-slate-400">
-            <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
-            <span>
-              {method === 'vietqr'
-                ? 'Secured with HMAC-SHA256 signature verification & idempotent webhook processing.'
-                : 'Atomic stored procedure execution with row-level locks.'}
-            </span>
-          </div>
-
-          {/* Actions */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-800">
-            <Button type="button" onClick={onClose} variant="ghost" size="md">
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={loading || amount < 10000}
-              variant="primary"
-              size="md"
-              icon={<ArrowRight className="h-4 w-4" />}
-            >
-              {method === 'vietqr' ? `Generate VietQR (${CurrencyFormatter.formatVND(amount)})` : `Deposit Now`}
-            </Button>
-          </div>
+          <Button
+            type="submit"
+            loading={submitting}
+            className="w-full"
+            size="lg"
+            icon={<ArrowRight className="h-4 w-4" />}
+          >
+            {channel === 'VNPAY' ? 'Continue to VNPAY Sandbox' : 'Generate VietQR'}
+          </Button>
         </form>
       )}
 
-      {/* STEP 2: VIETQR LIVE PAYMENT SCREEN */}
       {step === 'vietqr' && topUpData && (
-        <div className="space-y-5 animate-fade-in">
-          {/* Status Bar */}
-          <div className="flex items-center justify-between p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20">
-            <div className="flex items-center space-x-2.5">
-              <span className="relative flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-              </span>
-              <span className="text-xs font-bold text-emerald-400">Awaiting Bank Transfer via Webhook IPN</span>
-            </div>
-            <div className="flex items-center space-x-1.5 text-xs font-mono font-bold text-slate-300">
-              <Clock className="h-3.5 w-3.5 text-slate-400" />
-              <span>{formatMinutes(timeLeft)}</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-            {/* QR Card */}
-            <div className="flex flex-col items-center p-4 rounded-3xl bg-white text-slate-900 border border-slate-200 shadow-2xl">
-              <img
-                src={topUpData.qrCodeUrl}
-                alt="VietQR Deposit Code"
-                className="w-56 h-56 rounded-2xl object-contain"
-              />
-              <div className="mt-2.5 text-center">
-                <span className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-                  {topUpData.bankAccount.bankName}
-                </span>
-                <p className="text-sm font-black text-emerald-600 font-mono">
-                  {CurrencyFormatter.formatVND(topUpData.amount)}
+        <div className="space-y-5">
+          {/* Pending Status Header */}
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Clock className="h-4 w-4 text-amber-700 shrink-0" />
+              <div className="text-[13px]">
+                <span className="font-semibold text-amber-900">Pending bank confirmation</span>
+                <p className="text-amber-800 text-xs">
+                  Checking automatically every 3 seconds via Payment API &amp; SignalR.
                 </p>
               </div>
             </div>
+            <Badge variant="warning" icon={<Clock className="h-3 w-3" />}>
+              {formatMinutes(timeLeft)}
+            </Badge>
+          </div>
 
-            {/* Bank Transfer Details */}
-            <div className="space-y-2.5 text-xs">
-              <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                <span className="text-[11px] text-slate-400 font-medium">Beneficiary Bank</span>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2 font-bold text-white">
-                    <Building2 className="h-4 w-4 text-emerald-400" />
-                    <span>{topUpData.bankAccount.bankName}</span>
-                  </div>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                    BIN: {topUpData.bankAccount.bankBin}
-                  </span>
-                </div>
+          {actionError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+            {/* QR Code */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col items-center">
+              <img
+                src={topUpData.qrCodeUrl}
+                alt={`VietQR for ${topUpData.orderCode}`}
+                className="w-52 h-52 object-contain rounded-lg bg-white border border-slate-200 p-2"
+              />
+              <span className="text-xs text-slate-500 mt-2.5">
+                Napas 247 • {topUpData.bankAccount.bankName}
+              </span>
+            </div>
+
+            {/* Bank Details */}
+            <div className="space-y-3 text-sm">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-xs text-slate-500 block">Amount to transfer</span>
+                <span className="text-lg font-bold text-slate-900 font-mono tabular-nums">
+                  {CurrencyFormatter.formatVND(topUpData.amount)}
+                </span>
               </div>
 
-              <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                <span className="text-[11px] text-slate-400 font-medium">Account Number</span>
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-white text-sm">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs text-slate-500 block">Account number</span>
+                  <span className="font-mono font-semibold text-slate-900">
                     {topUpData.bankAccount.accountNumber}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy('acc', topUpData.bankAccount.accountNumber)}
-                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
-                    title="Copy Account Number"
-                  >
-                    {copiedField === 'acc' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('acc', topUpData.bankAccount.accountNumber)}
+                  className="p-2 rounded-lg hover:bg-white border border-transparent hover:border-slate-200 text-slate-600 cursor-pointer"
+                >
+                  {copiedField === 'acc' ? (
+                    <Check className="h-4 w-4 text-emerald-700" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </button>
               </div>
 
-              <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                <span className="text-[11px] text-slate-400 font-medium">Account Name</span>
-                <p className="font-bold text-white uppercase">{topUpData.bankAccount.accountName}</p>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-xs text-slate-500 block">Account name</span>
+                <span className="font-medium text-slate-900">
+                  {topUpData.bankAccount.accountName}
+                </span>
               </div>
 
-              {/* Transfer Content - Important */}
-              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-amber-400 font-bold">
-                  <span>Required Transfer Note</span>
-                  <span className="text-[10px]">Must match exactly</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-black text-amber-300 text-sm tracking-wide">
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs text-blue-800 font-medium block">
+                    Exact transfer content (Required)
+                  </span>
+                  <span className="font-mono font-bold text-blue-900">
                     {topUpData.bankAccount.transferContent}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy('note', topUpData.bankAccount.transferContent)}
-                    className="p-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition cursor-pointer"
-                    title="Copy Transfer Note"
-                  >
-                    {copiedField === 'note' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('content', topUpData.bankAccount.transferContent)}
+                  className="p-2 rounded-lg bg-white border border-blue-200 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                >
+                  {copiedField === 'content' ? (
+                    <Check className="h-4 w-4 text-emerald-700" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Sandbox Webhook Simulation Button */}
-          <div className="pt-2 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={handleSimulateWebhook}
-              disabled={simulating}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-300 text-xs font-bold transition flex items-center justify-center space-x-2 cursor-pointer"
-              title="Dispatches authentic HMAC-SHA256 signed webhook for sandbox/testing"
-            >
-              {simulating ? (
-                <>
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>Signing HMAC-SHA256 Webhook...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-                  <span>🧪 Simulate Bank Payment (Sandbox Webhook)</span>
-                </>
-              )}
-            </button>
-
-            <div className="flex items-center space-x-2">
-              <Button type="button" onClick={() => setStep('form')} variant="ghost" size="sm">
-                Change Amount
-              </Button>
-              <Button type="button" onClick={onClose} variant="secondary" size="sm">
-                Close
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 3: SUCCESS */}
-      {step === 'success' && (
-        <div className="py-8 text-center flex flex-col items-center animate-fade-in space-y-3">
-          <div className="h-16 w-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center animate-bounce">
-            <CheckCircle2 className="h-10 w-10" />
-          </div>
-          <h4 className="text-lg font-black text-white">Deposit Confirmed!</h4>
-          <p className="text-xs text-slate-400 max-w-xs">
-            +{CurrencyFormatter.formatVND(amount)} has been verified via Webhook IPN and credited atomically to your
-            wallet ledger.
-          </p>
-          <div className="pt-4">
+          <div className="flex items-center justify-between gap-3 pt-1">
             <Button
               type="button"
-              onClick={() => {
-                onSuccess?.();
-                onClose();
-              }}
-              variant="primary"
-              size="md"
+              variant="secondary"
+              size="sm"
+              onClick={handleManualStatusCheck}
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
             >
-              Done
+              Check status now
             </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+              Close &amp; check later
+            </Button>
+          </div>
+
+          {/* Collapsible Dev Sandbox */}
+          <div className="border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowSandbox((s) => !s)}
+              className="w-full flex items-center justify-between text-xs font-medium text-slate-500 hover:text-slate-800 py-1 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Terminal className="h-3.5 w-3.5" />
+                <span>Developer Sandbox (IPN Webhook Simulator)</span>
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${showSandbox ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showSandbox && (
+              <div className="mt-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <p className="text-xs text-slate-600">
+                  Dev-only helper: signs an HMAC-SHA256 payload and invokes{' '}
+                  <code className="font-mono text-slate-800">/api/payments/webhook/simulate</code>, then
+                  waits for backend order confirmation.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={simulating}
+                  onClick={handleSimulateWebhook}
+                >
+                  Simulate bank IPN webhook
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       )}

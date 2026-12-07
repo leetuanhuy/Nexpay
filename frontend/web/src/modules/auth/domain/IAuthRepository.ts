@@ -9,7 +9,7 @@ export interface RecipientInfo {
 
 export interface IAuthRepository {
   login(credentials: { email: string; password: string }): Promise<AuthSession>;
-  register(payload: { email: string; password: string; fullName: string }): Promise<AuthSession>;
+  register(payload: { email: string; password: string; fullName: string; role?: 'Customer' | 'Merchant' }): Promise<AuthSession>;
   getCurrentUser(): Promise<User>;
   lookup(query: string): Promise<RecipientInfo>;
 }

@@ -72,3 +72,27 @@ public record SimulateWebhookRequest(
     string OrderCode,
     string? TransactionId = null
 );
+
+public record PayOrderRequest(
+    Guid CommerceOrderId,
+    string CommerceOrderCode,
+    decimal Amount,
+    string PaymentMethod = "InternalWallet",
+    string Currency = "VND"
+);
+
+public record CreateVnPayUrlRequest(
+    decimal Amount,
+    string OrderType = "TopUp",
+    Guid? CommerceOrderId = null,
+    string? CommerceOrderCode = null,
+    string? Description = null,
+    string? ReturnUrl = null
+);
+
+public record CreateVnPayUrlResponse(
+    Guid OrderId,
+    string OrderCode,
+    string PaymentUrl,
+    decimal Amount
+);

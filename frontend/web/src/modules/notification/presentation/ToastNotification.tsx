@@ -14,73 +14,72 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
 }) => {
   if (!notification) return null;
 
-  const isSuccess = notification.type === 'WalletCredited' || notification.type === 'OrderCompleted';
-  const isDanger = notification.type === 'OrderFailed';
+  const isSuccess =
+    notification.type === 'WalletCredited' || notification.type === 'OrderCompleted';
+  const isDanger = notification.type === 'OrderFailed' || notification.type === 'WalletDebited';
 
   const getIcon = () => {
     switch (notification.type) {
       case 'WalletCredited':
-        return <ArrowDownLeft className="h-5 w-5 text-emerald-400" />;
+        return <ArrowDownLeft className="h-4 w-4 text-emerald-700" />;
       case 'WalletDebited':
-        return <ArrowUpRight className="h-5 w-5 text-rose-400" />;
+        return <ArrowUpRight className="h-4 w-4 text-red-700" />;
       case 'OrderCompleted':
-        return <CheckCircle2 className="h-5 w-5 text-teal-400" />;
+        return <CheckCircle2 className="h-4 w-4 text-blue-700" />;
       case 'OrderFailed':
-        return <XCircle className="h-5 w-5 text-rose-400" />;
+        return <XCircle className="h-4 w-4 text-red-700" />;
     }
   };
 
   return (
-    <div className="fixed top-20 right-4 sm:right-8 z-50 max-w-sm w-full transition-all duration-300">
+    <div className="fixed top-20 right-4 sm:right-6 z-50 max-w-sm w-full">
       <div
-        className={`p-4 rounded-3xl bg-slate-950/95 backdrop-blur-xl border shadow-2xl flex items-start space-x-3.5 transition-all duration-300 ${
+        className={`p-4 rounded-xl bg-white border border-slate-200 shadow-lg flex items-start gap-3 border-l-4 ${
           isSuccess
-            ? 'border-emerald-500/50 shadow-emerald-950/40'
+            ? 'border-l-emerald-600'
             : isDanger
-            ? 'border-rose-500/50 shadow-rose-950/40'
-            : 'border-slate-700 shadow-slate-950/50'
+            ? 'border-l-red-600'
+            : 'border-l-blue-700'
         }`}
       >
-        <div
-          className={`p-2.5 rounded-2xl shrink-0 ${
-            isSuccess
-              ? 'bg-emerald-500/15'
-              : isDanger
-              ? 'bg-rose-500/15'
-              : 'bg-slate-800'
-          }`}
-        >
-          {getIcon()}
-        </div>
+        <div className="p-2 rounded-lg bg-slate-100 shrink-0">{getIcon()}</div>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-black uppercase tracking-wider text-white">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-[13px] font-semibold text-slate-900 truncate">
               {notification.title}
             </h4>
             <button
+              type="button"
               onClick={onDismiss}
-              className="text-slate-500 hover:text-white transition cursor-pointer p-0.5"
+              aria-label="Dismiss notification"
+              className="text-slate-400 hover:text-slate-700 p-0.5 transition cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-          <p className="text-xs text-slate-300 mt-1 leading-snug">
+          <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">
             {notification.message}
           </p>
           {notification.amount !== undefined && notification.amount !== null && (
-            <p
-              className={`text-xs font-mono font-black mt-1.5 ${
-                notification.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
-              {notification.amount >= 0 ? '+' : ''}
-              {CurrencyFormatter.formatVND(notification.amount)}
-            </p>
+            <div className="mt-1.5 flex items-center gap-2 text-xs font-mono tabular-nums">
+              <span
+                className={`font-semibold ${
+                  notification.type === 'WalletCredited' ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {notification.type === 'WalletCredited' ? '+' : '-'}
+                {CurrencyFormatter.formatVND(notification.amount)}
+              </span>
+              {notification.balanceAfter !== undefined && notification.balanceAfter !== null && (
+                <span className="text-slate-500">
+                  • Bal: {CurrencyFormatter.formatVND(notification.balanceAfter)}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </div>
     </div>
   );
 };
-

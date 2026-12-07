@@ -13,7 +13,7 @@ export class HttpAuthRepository implements IAuthRepository {
     return data;
   }
 
-  async register(payload: { email: string; password: string; fullName: string }): Promise<AuthSession> {
+  async register(payload: { email: string; password: string; fullName: string; role?: 'Customer' | 'Merchant' }): Promise<AuthSession> {
     const data = await this.http.post<AuthSession>('/api/auth/register', payload);
     TokenStorage.setTokens(data.accessToken, data.refreshToken);
     return data;

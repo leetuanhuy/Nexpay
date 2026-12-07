@@ -21,6 +21,7 @@ public class PaymentsController : ControllerBase
     private readonly IPublishEndpoint _publishEndpoint;
     private readonly IVietQrService _vietQrService;
     private readonly IWebhookSecurityService _webhookSecurity;
+    private readonly IVnPayService _vnPayService;
     private readonly ILogger<PaymentsController> _logger;
 
     public PaymentsController(
@@ -28,12 +29,14 @@ public class PaymentsController : ControllerBase
         IPublishEndpoint publishEndpoint,
         IVietQrService vietQrService,
         IWebhookSecurityService webhookSecurity,
+        IVnPayService vnPayService,
         ILogger<PaymentsController> logger)
     {
         _context = context;
         _publishEndpoint = publishEndpoint;
         _vietQrService = vietQrService;
         _webhookSecurity = webhookSecurity;
+        _vnPayService = vnPayService;
         _logger = logger;
     }
 
@@ -184,18 +187,35 @@ public class PaymentsController : ControllerBase
             order.OrderCode
         );
 
-        // 7. Publish Event to RabbitMQ for Wallet Service atomic credit
-        await _publishEndpoint.Publish(new TopUpPaymentCompletedIntegrationEvent(
-            EventId: Guid.NewGuid(),
-            OccurredOnUtc: DateTime.UtcNow,
-            OrderId: order.Id,
-            OrderCode: order.OrderCode,
-            UserId: order.UserId,
-            Amount: order.Amount,
-            Currency: order.Currency,
-            PaymentMethod: order.PaymentMethod,
-            ExternalTransactionId: externalTxId
-        ), ct);
+        // 7. Publish Event to RabbitMQ: TopUp credits the wallet; CommercePayment marks the CommerceOrder as Paid
+        if (order.OrderType == "CommercePayment" && order.CommerceOrderId.HasValue)
+        {
+            await _publishEndpoint.Publish(new CommerceOrderPaymentSucceededIntegrationEvent(
+                EventId: Guid.NewGuid(),
+                OccurredOnUtc: DateTime.UtcNow,
+                CommerceOrderId: order.CommerceOrderId.Value,
+                PaymentOrderId: order.Id,
+                PaymentOrderCode: order.OrderCode,
+                UserId: order.UserId,
+                Amount: order.Amount,
+                PaymentMethod: order.PaymentMethod,
+                TransactionReference: externalTxId
+            ), ct);
+        }
+        else
+        {
+            await _publishEndpoint.Publish(new TopUpPaymentCompletedIntegrationEvent(
+                EventId: Guid.NewGuid(),
+                OccurredOnUtc: DateTime.UtcNow,
+                OrderId: order.Id,
+                OrderCode: order.OrderCode,
+                UserId: order.UserId,
+                Amount: order.Amount,
+                Currency: order.Currency,
+                PaymentMethod: order.PaymentMethod,
+                ExternalTransactionId: externalTxId
+            ), ct);
+        }
 
         return Ok(new { code = "00", message = "Payment successfully processed and settled." });
     }
@@ -276,6 +296,80 @@ public class PaymentsController : ControllerBase
     }
 
     /// <summary>
+    /// Initiates payment for a Commerce Order (from Order.API) via InternalWallet or VietQR
+    /// </summary>
+    [HttpPost("pay-order")]
+    public async Task<IActionResult> PayCommerceOrder([FromBody] PayOrderRequest request, CancellationToken ct)
+    {
+        if (request.Amount <= 0)
+        {
+            return BadRequest(new { error = "Payment amount must be greater than zero." });
+        }
+
+        var method = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "InternalWallet" : request.PaymentMethod;
+        if (method != "InternalWallet" && method != "VietQR")
+        {
+            return BadRequest(new { error = "Supported payment methods are 'InternalWallet' and 'VietQR'." });
+        }
+
+        var currency = string.IsNullOrWhiteSpace(request.Currency) ? "VND" : request.Currency.ToUpperInvariant();
+        var order = PaymentOrder.CreateCommercePayment(
+            userId: CurrentUserId,
+            commerceOrderId: request.CommerceOrderId,
+            commerceOrderCode: request.CommerceOrderCode,
+            amount: request.Amount,
+            paymentMethod: method,
+            currency: currency
+        );
+
+        if (method == "VietQR")
+        {
+            var qrInfo = _vietQrService.GenerateTopUpQr(order.OrderCode, order.Amount);
+            typeof(PaymentOrder).GetProperty(nameof(PaymentOrder.QrCodeUrl))?
+                .SetValue(order, qrInfo.QrImageUrl);
+
+            await _context.PaymentOrders.AddAsync(order, ct);
+            await _context.SaveChangesAsync(ct);
+
+            var qrResponse = new TopUpOrderResponse(
+                OrderId: order.Id,
+                OrderCode: order.OrderCode,
+                Amount: order.Amount,
+                Currency: order.Currency,
+                Status: order.Status,
+                PaymentMethod: order.PaymentMethod,
+                QrCodeUrl: qrInfo.QrImageUrl,
+                BankAccount: new TopUpBankAccountDto(
+                    BankName: qrInfo.BankName,
+                    BankBin: qrInfo.BankBin,
+                    AccountNumber: qrInfo.AccountNumber,
+                    AccountName: qrInfo.AccountName,
+                    TransferContent: qrInfo.TransferContent
+                ),
+                ExpiresAtUtc: order.ExpiresAtUtc ?? DateTime.UtcNow.AddMinutes(15)
+            );
+
+            return StatusCode(StatusCodes.Status201Created, new { paymentOrder = MapToDto(order), vietQr = qrResponse });
+        }
+
+        await _context.PaymentOrders.AddAsync(order, ct);
+        await _context.SaveChangesAsync(ct);
+
+        await _publishEndpoint.Publish(new OrderCreatedIntegrationEvent(
+            EventId: Guid.NewGuid(),
+            OccurredOnUtc: DateTime.UtcNow,
+            OrderId: order.Id,
+            OrderCode: order.OrderCode,
+            UserId: order.UserId,
+            Amount: order.Amount,
+            Currency: order.Currency,
+            Description: order.Description
+        ), ct);
+
+        return CreatedAtAction(nameof(GetOrderById), new { orderId = order.Id }, new { paymentOrder = MapToDto(order), vietQr = (TopUpOrderResponse?)null });
+    }
+
+    /// <summary>
     /// Initiates a checkout transaction and starts the distributed payment Saga
     /// </summary>
     [HttpPost("checkout")]
@@ -346,6 +440,208 @@ public class PaymentsController : ControllerBase
 
         var dtoList = orders.Select(MapToDto).ToList();
         return Ok(dtoList);
+    }
+
+    /// <summary>
+    /// Creates a VNPAY Sandbox payment URL for either Wallet TopUp or CommerceOrder payment
+    /// </summary>
+    [HttpPost("vnpay/create-url")]
+    public async Task<IActionResult> CreateVnPayUrl([FromBody] CreateVnPayUrlRequest request, CancellationToken ct)
+    {
+        if (!_vnPayService.IsConfigured)
+        {
+            return BadRequest(new
+            {
+                error = "VNPAY Sandbox is not configured yet. Please set VNPAY_TMN_CODE and VNPAY_HASH_SECRET in .env and restart payment-service."
+            });
+        }
+
+        if (request.Amount < 10000)
+        {
+            return BadRequest(new { error = "Minimum VNPAY amount is 10,000 VND." });
+        }
+
+        PaymentOrder order;
+        if (string.Equals(request.OrderType, "CommercePayment", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!request.CommerceOrderId.HasValue || string.IsNullOrWhiteSpace(request.CommerceOrderCode))
+            {
+                return BadRequest(new { error = "CommerceOrderId and CommerceOrderCode are required for CommercePayment." });
+            }
+
+            order = PaymentOrder.CreateCommercePayment(
+                userId: CurrentUserId,
+                commerceOrderId: request.CommerceOrderId.Value,
+                commerceOrderCode: request.CommerceOrderCode,
+                amount: request.Amount,
+                paymentMethod: "VNPAY"
+            );
+        }
+        else
+        {
+            order = PaymentOrder.CreateTopUp(
+                userId: CurrentUserId,
+                amount: request.Amount,
+                paymentMethod: "VNPAY",
+                description: request.Description ?? "VNPAY Sandbox Wallet Top-Up"
+            );
+        }
+
+        var clientIp = HttpContext.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',').FirstOrDefault()?.Trim()
+            ?? HttpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "127.0.0.1";
+
+        var orderInfo = $"Thanh toan Nexpay {order.OrderCode}";
+        var paymentUrl = _vnPayService.CreatePaymentUrl(order.OrderCode, order.Amount, orderInfo, clientIp, request.ReturnUrl);
+
+        typeof(PaymentOrder).GetProperty(nameof(PaymentOrder.CheckoutUrl))?
+            .SetValue(order, paymentUrl);
+
+        await _context.PaymentOrders.AddAsync(order, ct);
+        await _context.SaveChangesAsync(ct);
+
+        _logger.LogInformation(
+            "[VNPAY URL CREATED] Order {OrderCode} ({OrderType}) for User {UserId}, Amount: {Amount:N0} VND",
+            order.OrderCode, order.OrderType, order.UserId, order.Amount);
+
+        return Ok(new CreateVnPayUrlResponse(order.Id, order.OrderCode, paymentUrl, order.Amount));
+    }
+
+    /// <summary>
+    /// VNPAY Server-to-Server IPN Callback (HMAC-SHA512 verified)
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("vnpay-ipn")]
+    public async Task<IActionResult> VnPayIpn(CancellationToken ct)
+    {
+        var (rspCode, message, _) = await ProcessVnPayCallbackAsync(Request.Query, ct);
+        return Ok(new { RspCode = rspCode, Message = message });
+    }
+
+    /// <summary>
+    /// VNPAY Browser Return Verification (HMAC-SHA512 verified, idempotent with IPN)
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("vnpay-return")]
+    public async Task<IActionResult> VnPayReturn(CancellationToken ct)
+    {
+        var (rspCode, message, order) = await ProcessVnPayCallbackAsync(Request.Query, ct);
+        var responseCode = Request.Query["vnp_ResponseCode"].FirstOrDefault() ?? "";
+        var txNo = Request.Query["vnp_TransactionNo"].FirstOrDefault();
+
+        return Ok(new
+        {
+            success = rspCode == "00" || rspCode == "02",
+            rspCode,
+            responseCode,
+            message,
+            orderCode = order?.OrderCode,
+            orderType = order?.OrderType,
+            status = order?.Status,
+            amount = order?.Amount,
+            transactionNo = txNo
+        });
+    }
+
+    private async Task<(string RspCode, string Message, PaymentOrder? Order)> ProcessVnPayCallbackAsync(
+        IQueryCollection query,
+        CancellationToken ct)
+    {
+        if (!_vnPayService.VerifySignature(query, out var sigError))
+        {
+            _logger.LogWarning("[VNPAY CALLBACK] Signature check failed: {Error}", sigError);
+            return ("97", sigError ?? "Invalid Checksum", null);
+        }
+
+        var orderCode = query["vnp_TxnRef"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(orderCode))
+        {
+            return ("01", "Order not found", null);
+        }
+
+        var order = await _context.PaymentOrders
+            .Include(o => o.Attempts)
+            .FirstOrDefaultAsync(o => o.OrderCode == orderCode, ct);
+
+        if (order == null)
+        {
+            return ("01", "Order not found", null);
+        }
+
+        if (!long.TryParse(query["vnp_Amount"].FirstOrDefault(), out var vnpAmount) ||
+            vnpAmount != (long)(order.Amount * 100))
+        {
+            return ("04", "Invalid amount", order);
+        }
+
+        if (order.Status == "Completed")
+        {
+            return ("02", "Order already confirmed", order);
+        }
+
+        var responseCode = query["vnp_ResponseCode"].FirstOrDefault();
+        var txStatus = query["vnp_TransactionStatus"].FirstOrDefault();
+        var vnpTxNo = query["vnp_TransactionNo"].FirstOrDefault();
+
+        if (responseCode == "00" && txStatus == "00")
+        {
+            var attempt = order.MarkAsCompleted(vnpTxNo, "VNPAY");
+            _context.Entry(attempt).State = EntityState.Added;
+            await _context.SaveChangesAsync(ct);
+
+            if (order.OrderType == "CommercePayment" && order.CommerceOrderId.HasValue)
+            {
+                await _publishEndpoint.Publish(new CommerceOrderPaymentSucceededIntegrationEvent(
+                    EventId: Guid.NewGuid(),
+                    OccurredOnUtc: DateTime.UtcNow,
+                    CommerceOrderId: order.CommerceOrderId.Value,
+                    PaymentOrderId: order.Id,
+                    PaymentOrderCode: order.OrderCode,
+                    UserId: order.UserId,
+                    Amount: order.Amount,
+                    PaymentMethod: "VNPAY",
+                    TransactionReference: vnpTxNo
+                ), ct);
+            }
+            else
+            {
+                await _publishEndpoint.Publish(new TopUpPaymentCompletedIntegrationEvent(
+                    EventId: Guid.NewGuid(),
+                    OccurredOnUtc: DateTime.UtcNow,
+                    OrderId: order.Id,
+                    OrderCode: order.OrderCode,
+                    UserId: order.UserId,
+                    Amount: order.Amount,
+                    Currency: order.Currency,
+                    PaymentMethod: "VNPAY",
+                    ExternalTransactionId: vnpTxNo
+                ), ct);
+            }
+
+            _logger.LogInformation("[VNPAY SUCCESS] Order {OrderCode} settled. VNPAY TxNo: {TxNo}", order.OrderCode, vnpTxNo);
+            return ("00", "Confirm Success", order);
+        }
+
+        var failReason = $"VNPAY payment cancelled or failed (ResponseCode: {responseCode})";
+        var failAttempt = order.MarkAsFailed(failReason, "VNPAY");
+        _context.Entry(failAttempt).State = EntityState.Added;
+        await _context.SaveChangesAsync(ct);
+
+        if (order.OrderType == "CommercePayment" && order.CommerceOrderId.HasValue)
+        {
+            await _publishEndpoint.Publish(new CommerceOrderPaymentFailedIntegrationEvent(
+                EventId: Guid.NewGuid(),
+                OccurredOnUtc: DateTime.UtcNow,
+                CommerceOrderId: order.CommerceOrderId.Value,
+                PaymentOrderId: order.Id,
+                PaymentOrderCode: order.OrderCode,
+                UserId: order.UserId,
+                Amount: order.Amount,
+                Reason: failReason
+            ), ct);
+        }
+
+        return ("00", failReason, order);
     }
 
     private static PaymentOrderDto MapToDto(PaymentOrder order)

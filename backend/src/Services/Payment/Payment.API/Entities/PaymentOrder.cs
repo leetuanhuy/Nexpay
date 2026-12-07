@@ -5,6 +5,7 @@ public class PaymentOrder
     public Guid Id { get; private set; }
     public string OrderCode { get; private set; } = null!;
     public Guid UserId { get; private set; }
+    public Guid? CommerceOrderId { get; private set; }
     public decimal Amount { get; private set; }
     public string Currency { get; private set; } = "VND";
     public string Status { get; private set; } = "Pending"; // "Pending", "Completed", "Failed", "Cancelled"
@@ -71,6 +72,35 @@ public class PaymentOrder
             CheckoutUrl = checkoutUrl,
             Description = description ?? $"Nexpay Wallet Top-Up ({code})",
             ExpiresAtUtc = DateTime.UtcNow.AddMinutes(expiresInMinutes),
+            CreatedAtUtc = DateTime.UtcNow
+        };
+    }
+
+    public static PaymentOrder CreateCommercePayment(
+        Guid userId,
+        Guid commerceOrderId,
+        string commerceOrderCode,
+        decimal amount,
+        string paymentMethod = "InternalWallet",
+        int expiresInMinutes = 15,
+        string currency = "VND")
+    {
+        var randomSuffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var code = $"PAY-{DateTime.UtcNow:yyMMdd}-{randomSuffix}";
+
+        return new PaymentOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderCode = code,
+            UserId = userId,
+            CommerceOrderId = commerceOrderId,
+            Amount = amount,
+            Currency = currency,
+            Status = "Pending",
+            OrderType = "CommercePayment",
+            PaymentMethod = paymentMethod,
+            Description = $"Payment for order {commerceOrderCode}",
+            ExpiresAtUtc = paymentMethod == "VietQR" ? DateTime.UtcNow.AddMinutes(expiresInMinutes) : null,
             CreatedAtUtc = DateTime.UtcNow
         };
     }

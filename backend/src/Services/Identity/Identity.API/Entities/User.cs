@@ -17,7 +17,7 @@ public class User
 
     private User() { }
 
-    public static User Create(string email, string passwordHash, string fullName, string? phoneNumber = null, string role = "User")
+    public static User Create(string email, string passwordHash, string fullName, string? phoneNumber = null, string role = "Customer")
     {
         return new User
         {
@@ -30,6 +30,18 @@ public class User
             Status = "Active",
             CreatedAtUtc = DateTime.UtcNow
         };
+    }
+
+    public void UpdateRole(string role)
+    {
+        Role = role;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
+
+    public void UpdateStatus(string status)
+    {
+        Status = status;
+        UpdatedAtUtc = DateTime.UtcNow;
     }
 }
 

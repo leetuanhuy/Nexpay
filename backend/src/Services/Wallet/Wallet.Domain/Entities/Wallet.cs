@@ -99,4 +99,14 @@ public class Wallet
         _transactions.Add(transaction);
         return transaction;
     }
+
+    public void SetStatus(string status)
+    {
+        var allowed = new[] { "Active", "Suspended", "Closed" };
+        if (!allowed.Contains(status))
+            throw new WalletDomainException($"Invalid wallet status '{status}'.");
+
+        Status = status;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
 }

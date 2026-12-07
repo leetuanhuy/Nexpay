@@ -10,6 +10,14 @@ export class TokenStorage {
     }
   }
 
+  static getRefreshToken(): string | null {
+    try {
+      return localStorage.getItem(this.REFRESH_TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  }
+
   static setTokens(accessToken: string, refreshToken?: string): void {
     try {
       localStorage.setItem(this.ACCESS_TOKEN_KEY, accessToken);
@@ -30,4 +38,3 @@ export class TokenStorage {
     }
   }
 }
-

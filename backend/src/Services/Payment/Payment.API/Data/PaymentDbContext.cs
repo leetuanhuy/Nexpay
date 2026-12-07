@@ -28,6 +28,9 @@ public class PaymentDbContext : DbContext
             builder.Property(o => o.UserId).IsRequired();
             builder.HasIndex(o => o.UserId);
 
+            builder.Property(o => o.CommerceOrderId);
+            builder.HasIndex(o => o.CommerceOrderId);
+
             builder.Property(o => o.Amount).HasPrecision(18, 4).IsRequired();
             builder.Property(o => o.Currency).HasMaxLength(3).IsRequired();
             builder.Property(o => o.Status).HasMaxLength(50).IsRequired();

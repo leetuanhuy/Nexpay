@@ -1,165 +1,304 @@
-import React, { useState } from 'react';
-import { MinusCircle, CheckCircle2, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Landmark,
+  CheckCircle2,
+  AlertCircle,
+  ArrowRight,
+  Clock,
+  XCircle,
+} from 'lucide-react';
 import { Modal } from '../../../shared/Modal';
 import { Button } from '../../../shared/Button';
-import { CurrencyFormatter } from '../../../core/utils/formatters';
-import { useWalletViewModel } from './useWalletViewModel';
+import { Badge } from '../../../shared/Badge';
+import { CurrencyFormatter, DateFormatter } from '../../../core/utils/formatters';
+import { defaultHttpClient } from '../../../core/http/HttpClient';
 
-interface WithdrawModalProps {
+interface WithdrawalModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentBalance?: number;
   onSuccess?: () => void;
 }
 
-const PRESET_AMOUNTS = [50000, 100000, 200000, 500000, 1000000, 2000000];
+interface WithdrawalItem {
+  id: string;
+  amount: number;
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  adminNote?: string;
+  createdAtUtc: string;
+}
 
-export const WithdrawModal: React.FC<WithdrawModalProps> = ({
+const PRESET_AMOUNTS = [50000, 100000, 200000, 500000, 1000000, 2000000];
+const BANKS = ['MBBank', 'Vietcombank', 'Techcombank', 'ACB', 'VPBank', 'BIDV'];
+
+export const WithdrawModal: React.FC<WithdrawalModalProps> = ({
   isOpen,
   onClose,
   currentBalance = 0,
   onSuccess,
 }) => {
+  const [tab, setTab] = useState<'form' | 'history'>('form');
   const [amount, setAmount] = useState<number>(100000);
-  const [description, setDescription] = useState<string>('ATM / Bank Withdrawal');
+  const [bankName, setBankName] = useState<string>('MBBank');
+  const [accountNumber, setAccountNumber] = useState<string>('');
+  const [accountHolder, setAccountHolder] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
+  const [history, setHistory] = useState<WithdrawalItem[]>([]);
 
-  const { withdraw, loading, error } = useWalletViewModel();
+  const loadHistory = useCallback(async () => {
+    try {
+      const items = await defaultHttpClient.get<WithdrawalItem[]>('/api/wallets/withdrawals/my');
+      setHistory(items);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSuccess(false);
+      setError(null);
+      setTab('form');
+      loadHistory();
+    }
+  }, [isOpen, loadHistory]);
 
   if (!isOpen) return null;
 
-  const handleWithdraw = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
+
+    if (amount < 10000) {
+      setError('Minimum withdrawal is 10,000 VND.');
+      return;
+    }
+    if (amount > currentBalance) {
+      setError('Insufficient wallet balance.');
+      return;
+    }
+
     try {
-      await withdraw(amount, description);
+      setSubmitting(true);
+      await defaultHttpClient.post('/api/wallets/withdrawals', {
+        amount,
+        bankName,
+        accountNumber,
+        accountHolder,
+      });
       setSuccess(true);
-      setTimeout(() => {
-        setSuccess(false);
-        onSuccess?.();
-        onClose();
-      }, 1200);
-    } catch {
-      // Error handled in hook
+      await loadHistory();
+      onSuccess?.();
+    } catch (err: any) {
+      setError(err.message || 'Unable to submit withdrawal request.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth="md">
-      {/* Header */}
-      <div className="flex items-center space-x-3 pb-4 border-b border-slate-800 mb-5">
-        <div className="p-2.5 rounded-2xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
-          <MinusCircle className="h-6 w-6" />
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidth="md"
+      title="Withdraw funds to bank"
+      description="Funds are held immediately and settled upon Admin approval."
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setTab('form')}
+            className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              tab === 'form' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            New request
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('history');
+              loadHistory();
+            }}
+            className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              tab === 'history' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            History ({history.length})
+          </button>
         </div>
-        <div>
-          <h3 className="text-base font-bold text-white">Withdraw Funds (Debit Wallet)</h3>
-          <p className="text-xs text-slate-400">Atomic execution via SQL Server banking stored procedure</p>
-        </div>
-      </div>
 
-      {success ? (
-        <div className="py-8 text-center flex flex-col items-center animate-fade-in space-y-3">
-          <div className="h-16 w-16 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center animate-bounce">
-            <CheckCircle2 className="h-10 w-10" />
+        {tab === 'history' ? (
+          <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+            {history.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-500">
+                No withdrawal requests yet.
+              </p>
+            ) : (
+              history.map((w) => (
+                <div key={w.id} className="py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">
+                        {w.bankName} • {w.accountNumber}
+                      </span>
+                      <Badge
+                        variant={
+                          w.status === 'Approved'
+                            ? 'success'
+                            : w.status === 'Rejected'
+                            ? 'danger'
+                            : 'warning'
+                        }
+                        icon={
+                          w.status === 'Approved' ? (
+                            <CheckCircle2 className="h-3 w-3" />
+                          ) : w.status === 'Rejected' ? (
+                            <XCircle className="h-3 w-3" />
+                          ) : (
+                            <Clock className="h-3 w-3" />
+                          )
+                        }
+                      >
+                        {w.status}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {w.accountHolder} • {DateFormatter.format(w.createdAtUtc)}
+                    </p>
+                    {w.adminNote && (
+                      <p className="text-xs text-slate-600 mt-0.5">Note: {w.adminNote}</p>
+                    )}
+                  </div>
+                  <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                    {CurrencyFormatter.formatVND(w.amount)}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
-          <h4 className="text-lg font-black text-white">Withdrawal Successful!</h4>
-          <p className="text-xs text-slate-400 max-w-xs">
-            Your wallet balance has been debited atomically via{' '}
-            <code className="text-rose-300 font-mono">sp_DebitWallet</code>.
-          </p>
-        </div>
-      ) : (
-        <form onSubmit={handleWithdraw} className="space-y-4">
-          {error && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center space-x-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
+        ) : success ? (
+          <div className="py-6 text-center space-y-4">
+            <div className="h-12 w-12 rounded-full bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+              <Clock className="h-6 w-6" />
             </div>
-          )}
-
-          {/* Current Available Balance info */}
-          <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-slate-400">Available Balance:</span>
-            <span className="font-mono font-bold text-emerald-400">
-              {CurrencyFormatter.formatVND(currentBalance)}
-            </span>
-          </div>
-
-          {/* Presets */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-2">Select Withdrawal Amount</label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {PRESET_AMOUNTS.map((val) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setAmount(val)}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                    amount === val
-                      ? 'bg-rose-500 text-white border-rose-400 shadow-md shadow-rose-500/20'
-                      : 'bg-slate-900/80 hover:bg-slate-800 text-slate-300 border-slate-700/80'
-                  }`}
-                >
-                  {CurrencyFormatter.formatVND(val)}
-                </button>
-              ))}
+            <div>
+              <h4 className="text-base font-semibold text-slate-900">Withdrawal request submitted</h4>
+              <p className="text-sm text-slate-600 mt-1">
+                <strong className="font-mono">{CurrencyFormatter.formatVND(amount)}</strong> is held and pending Admin payout approval.
+              </p>
             </div>
+            <Button className="w-full" onClick={onClose}>
+              Done
+            </Button>
           </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px] flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
 
-          {/* Custom Amount */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Custom Amount (VND)</label>
-            <div className="relative">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex justify-between text-[13px]">
+              <span className="text-slate-600">Available balance</span>
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                {CurrencyFormatter.formatVND(currentBalance)}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Amount (VND)</label>
               <input
                 type="number"
-                min="10000"
-                step="10000"
-                value={amount}
-                onChange={(e) => setAmount(Math.max(0, parseInt(e.target.value) || 0))}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-sm focus:outline-none focus:border-rose-500 transition"
-                placeholder="Enter withdrawal amount"
+                min={10000}
+                step={1000}
                 required
+                value={amount || ''}
+                onChange={(e) => setAmount(Number(e.target.value))}
+                className="w-full h-11 px-3 rounded-[10px] border border-slate-300 text-base font-mono font-semibold"
               />
-              <span className="absolute right-3.5 top-2.5 text-xs text-slate-400 font-bold">VND</span>
+              <div className="grid grid-cols-3 gap-1.5 mt-2">
+                {PRESET_AMOUNTS.map((p) => (
+                  <button
+                    type="button"
+                    key={p}
+                    onClick={() => setAmount(p)}
+                    className={`py-1.5 rounded-lg text-xs font-mono border cursor-pointer ${
+                      amount === p
+                        ? 'bg-blue-50 text-blue-800 border-blue-300'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {CurrencyFormatter.formatVND(p)}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
 
-          {/* Note / Description */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Reference Note</label>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-rose-500 transition"
-              placeholder="e.g. Bank transfer, ATM payout, Testing"
-              required
-            />
-          </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Bank</label>
+                <select
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-[10px] border border-slate-300 text-sm bg-white"
+                >
+                  {BANKS.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Account number</label>
+                <input
+                  type="text"
+                  required
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value)}
+                  placeholder="0123456789"
+                  className="w-full h-10 px-3 rounded-[10px] border border-slate-300 text-sm font-mono"
+                />
+              </div>
+            </div>
 
-          {/* Security Guarantee Badge */}
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center space-x-2 text-[11px] text-slate-400">
-            <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
-            <span>Pessimistic row-locking ensures zero overdrafts.</span>
-          </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Account holder name</label>
+              <input
+                type="text"
+                required
+                value={accountHolder}
+                onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
+                placeholder="NGUYEN VAN A"
+                className="w-full h-10 px-3 rounded-[10px] border border-slate-300 text-sm"
+              />
+            </div>
 
-          {/* Actions */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-800">
-            <Button type="button" onClick={onClose} variant="ghost" size="md">
-              Cancel
-            </Button>
             <Button
               type="submit"
-              disabled={loading || amount <= 0 || amount > currentBalance}
-              variant="danger"
-              size="md"
+              loading={submitting}
+              disabled={amount <= 0 || amount > currentBalance}
+              className="w-full"
+              size="lg"
               icon={<ArrowRight className="h-4 w-4" />}
             >
-              {loading ? 'Executing Proc...' : `Withdraw ${CurrencyFormatter.formatVND(amount)}`}
+              <span className="inline-flex items-center gap-1.5">
+                <Landmark className="h-4 w-4" />
+                <span>Submit withdrawal request</span>
+              </span>
             </Button>
-          </div>
-        </form>
-      )}
+          </form>
+        )}
+      </div>
     </Modal>
   );
 };
-

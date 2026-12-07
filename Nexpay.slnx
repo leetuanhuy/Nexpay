@@ -14,6 +14,9 @@
   <Folder Name="/backend/src/Services/Notification/">
     <Project Path="backend/src/Services/Notification/Notification.Service/Notification.Service.csproj" />
   </Folder>
+  <Folder Name="/backend/src/Services/Order/">
+    <Project Path="backend/src/Services/Order/Order.API/Order.API.csproj" />
+  </Folder>
   <Folder Name="/backend/src/Services/Payment/">
     <Project Path="backend/src/Services/Payment/Payment.API/Payment.API.csproj" />
   </Folder>

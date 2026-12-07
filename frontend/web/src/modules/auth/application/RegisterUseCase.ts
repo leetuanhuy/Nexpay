@@ -5,7 +5,7 @@ import { ValidationError } from '../../../core/errors/AppError';
 export class RegisterUseCase {
   constructor(private readonly authRepository: IAuthRepository) {}
 
-  async execute(payload: { email: string; password: string; fullName: string }): Promise<AuthSession> {
+  async execute(payload: { email: string; password: string; fullName: string; role?: 'Customer' | 'Merchant' }): Promise<AuthSession> {
     if (!payload.fullName || payload.fullName.trim().length === 0) {
       throw new ValidationError('Full name is required.');
     }

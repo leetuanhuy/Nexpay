@@ -16,9 +16,10 @@ builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
 builder.Services.AddEndpointsApiExplorer();
 
-// Payment Services (VietQR Generator & HMAC-SHA256 Security)
+// Payment Services (VietQR Generator, HMAC-SHA256 Security & VNPAY Sandbox)
 builder.Services.AddScoped<IVietQrService, VietQrService>();
 builder.Services.AddScoped<IWebhookSecurityService, WebhookSecurityService>();
+builder.Services.AddScoped<IVnPayService, VnPayService>();
 
 // Configure Swagger with JWT Bearer Support
 builder.Services.AddSwaggerGen(c =>

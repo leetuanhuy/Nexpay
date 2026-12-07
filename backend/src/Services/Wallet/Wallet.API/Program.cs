@@ -88,6 +88,9 @@ builder.Services.AddMassTransit(x =>
     x.AddConsumer<OrderCreatedConsumer>();
     // Register Consumer for Phase 10 Top-up Webhook Settlement
     x.AddConsumer<TopUpPaymentCompletedConsumer>();
+    // Register Consumers for Escrow Settlement & Refund Saga
+    x.AddConsumer<OrderDeliveredConsumer>();
+    x.AddConsumer<OrderRefundApprovedConsumer>();
 
     x.UsingRabbitMq((context, cfg) =>
     {

@@ -1,64 +1,121 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Navbar } from './shared/Navbar';
+import {
+  AlertTriangle,
+  RefreshCw,
+  Wrench,
+  CheckCircle2,
+  XCircle,
+  Wifi,
+  WifiOff,
+  X,
+  ArrowLeft,
+  Store,
+} from 'lucide-react';
+import { Modal } from './shared/Modal';
+import { Button } from './shared/Button';
 import { useAuthViewModel } from './modules/auth/presentation/useAuthViewModel';
 import { AuthModal } from './modules/auth/presentation/AuthModal';
+import { AccountView } from './modules/auth/presentation/AccountView';
 import { useWalletViewModel } from './modules/wallet/presentation/useWalletViewModel';
 import { useLedgerViewModel } from './modules/wallet/presentation/useLedgerViewModel';
-import { VirtualCard } from './modules/wallet/presentation/VirtualCard';
+import { WalletExperience } from './modules/wallet/presentation/WalletExperience';
 import { TopUpModal } from './modules/wallet/presentation/TopUpModal';
-import { WithdrawModal } from './modules/wallet/presentation/WithdrawModal';
 import { TransferModal } from './modules/wallet/presentation/TransferModal';
+import { WithdrawModal } from './modules/wallet/presentation/WithdrawModal';
 import { MyQrCodeModal } from './modules/wallet/presentation/MyQrCodeModal';
-import { LedgerTable } from './modules/wallet/presentation/LedgerTable';
 import { usePaymentViewModel } from './modules/payment/presentation/usePaymentViewModel';
-import { CheckoutSimulator } from './modules/payment/presentation/CheckoutSimulator';
-import { OrdersHistory } from './modules/payment/presentation/OrdersHistory';
+import { CashierModal } from './modules/payment/presentation/CashierModal';
+import { ShopExperience } from './modules/order/presentation/ShopExperience';
+import { SellerStudioView } from './modules/order/presentation/SellerStudioView';
+import { AdminConsoleView } from './modules/admin/presentation/AdminConsoleView';
+import type { CommerceOrder } from './modules/order/domain/CommerceOrder';
+import type { RecipientInfo } from './modules/auth/domain/IAuthRepository';
 import { ArchitectureTopology } from './shared/ArchitectureTopology';
 import { useNotificationViewModel } from './modules/notification/presentation/useNotificationViewModel';
 import { ToastNotification } from './modules/notification/presentation/ToastNotification';
 import { signalRNotificationService } from './core/realtime/SignalRNotificationService';
 import { defaultHttpClient } from './core/http/HttpClient';
 import { CurrencyFormatter } from './core/utils/formatters';
-import {
-  ShoppingCart,
-  FileText,
-  Package,
-  Network,
-  Wallet as WalletIcon,
-  RefreshCw,
-  ShieldCheck,
-  Radio,
-} from 'lucide-react';
+import { useI18n } from './core/i18n/I18nContext';
+import { LanguageToggle } from './shared/LanguageToggle';
+
+type Experience = 'wallet' | 'shop' | 'seller';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<'checkout' | 'ledger' | 'orders' | 'architecture'>('checkout');
-  const [isTopUpOpen, setIsTopUpOpen] = useState<boolean>(false);
-  const [isWithdrawOpen, setIsWithdrawOpen] = useState<boolean>(false);
-  const [isTransferOpen, setIsTransferOpen] = useState<boolean>(false);
-  const [isQrOpen, setIsQrOpen] = useState<boolean>(false);
-  const [qrTransferData, setQrTransferData] = useState<{ recipientEmail?: string; amount?: number } | null>(null);
-  const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
-  const [gatewayConnected, setGatewayConnected] = useState<boolean>(false);
+  const { t } = useI18n();
+  const [experience, setExperience] = useState<Experience>('wallet');
+  const [isAccountOpen, setIsAccountOpen] = useState<boolean>(false);
+  const [isDevToolsOpen, setIsDevToolsOpen] = useState<boolean>(false);
+  const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
 
-  // Modular Clean Architecture View Models
+  const [isTopUpOpen, setIsTopUpOpen] = useState<boolean>(false);
+  const [isTransferOpen, setIsTransferOpen] = useState<boolean>(false);
+  const [isWithdrawOpen, setIsWithdrawOpen] = useState<boolean>(false);
+  const [transferRecipient, setTransferRecipient] = useState<RecipientInfo | undefined>(undefined);
+  const [qrTransferAmount, setQrTransferAmount] = useState<number | undefined>(undefined);
+  const [isQrOpen, setIsQrOpen] = useState<boolean>(false);
+  const [cashierOrder, setCashierOrder] = useState<CommerceOrder | null>(null);
+  const [orderRefreshTick, setOrderRefreshTick] = useState<number>(0);
+
+  const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
+  const [gatewayConnected, setGatewayConnected] = useState<boolean>(true);
+
+  const [vnPayResult, setVnPayResult] = useState<{
+    success: boolean;
+    orderCode?: string;
+    orderType?: string;
+    status?: string;
+    amount?: number;
+    transactionNo?: string;
+    message?: string;
+  } | null>(null);
+
   const authVM = useAuthViewModel();
   const walletVM = useWalletViewModel();
   const ledgerVM = useLedgerViewModel();
 
-  const handleSagaSuccess = useCallback(() => {
+  const handleRefreshAll = useCallback(() => {
     walletVM.fetchWallet();
     ledgerVM.fetchTransactions();
   }, [walletVM, ledgerVM]);
 
-  const paymentVM = usePaymentViewModel(handleSagaSuccess);
+  const paymentVM = usePaymentViewModel(handleRefreshAll);
+  const notificationVM = useNotificationViewModel(handleRefreshAll);
 
-  // Real-Time Notification & Balance Synchronization (Zero-Polling)
-  const handleRealTimeBalanceUpdate = useCallback(() => {
-    walletVM.fetchWallet();
-    ledgerVM.fetchTransactions();
-  }, [walletVM, ledgerVM]);
+  // Handle VNPAY Sandbox Return Callback (?vnp_TxnRef=...&vnp_SecureHash=...)
+  useEffect(() => {
+    const search = window.location.search;
+    if (!search.includes('vnp_TxnRef=')) return;
 
-  const notificationVM = useNotificationViewModel(handleRealTimeBalanceUpdate);
+    window.history.replaceState({}, document.title, '/');
+    defaultHttpClient
+      .get<{
+        success: boolean;
+        orderCode?: string;
+        orderType?: string;
+        status?: string;
+        amount?: number;
+        transactionNo?: string;
+        message?: string;
+      }>(`/api/payments/vnpay-return${search}`)
+      .then((res) => {
+        setVnPayResult(res);
+        if (res.orderType === 'CommercePayment') {
+          setExperience('shop');
+        } else {
+          setExperience('wallet');
+        }
+        handleRefreshAll();
+        paymentVM.fetchOrders();
+        setOrderRefreshTick((t) => t + 1);
+      })
+      .catch((err: any) => {
+        setVnPayResult({
+          success: false,
+          message: err?.message || 'Unable to verify VNPAY payment callback.',
+        });
+      });
+  }, []);
 
   // Check for QR deep link (?transferTo=...&amount=...)
   useEffect(() => {
@@ -67,19 +124,17 @@ export function App() {
       const transferTo = params.get('transferTo');
       const amountStr = params.get('amount');
       if (transferTo) {
-        setQrTransferData({
-          recipientEmail: transferTo,
-          amount: amountStr ? parseInt(amountStr) : undefined,
-        });
+        setExperience('wallet');
+        setTransferRecipient({ id: '', fullName: transferTo, email: transferTo });
+        setQrTransferAmount(amountStr ? parseInt(amountStr, 10) : undefined);
         setIsTransferOpen(true);
         window.history.replaceState({}, document.title, window.location.pathname);
       }
     } catch {
-      // Ignore
+      // Ignore URL parse error
     }
   }, []);
 
-  // Ping API Gateway health (YARP :5000)
   const checkGateway = useCallback(async () => {
     try {
       const res = await defaultHttpClient.get<{ service: string; status: string }>('/');
@@ -95,262 +150,216 @@ export function App() {
     return () => clearInterval(interval);
   }, [checkGateway]);
 
-  // Load user data upon authentication & connect to SignalR WebSockets Hub
   useEffect(() => {
     if (authVM.isAuthenticated && authVM.user) {
       walletVM.fetchWallet();
       ledgerVM.fetchTransactions();
       paymentVM.fetchOrders();
       signalRNotificationService.startConnection('', authVM.user.id);
+      setIsAuthOpen(false);
     } else if (!authVM.isAuthenticated) {
       signalRNotificationService.stopConnection();
-      if (!authVM.loading && !authVM.user) {
+      if (!authVM.loading && !authVM.user && experience === 'wallet') {
         setIsAuthOpen(true);
       }
     }
-  }, [authVM.isAuthenticated, authVM.user, authVM.loading]);
+  }, [authVM.isAuthenticated, authVM.user, authVM.loading, experience]);
 
-  const handleRefreshAll = () => {
+  const syncAllData = () => {
     walletVM.fetchWallet();
     ledgerVM.fetchTransactions();
     paymentVM.fetchOrders();
   };
 
-  return (
-    <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-slate-950 relative overflow-x-hidden">
-      {/* Background ambient lighting */}
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[1000px] h-[400px] bg-gradient-to-b from-emerald-500/10 via-teal-500/5 to-transparent blur-3xl pointer-events-none -z-10" />
+  const networkError = !gatewayConnected || walletVM.error || ledgerVM.error;
 
-      {/* Floating Real-Time Toast Notification */}
+  return (
+    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
       <ToastNotification
         notification={notificationVM.activeToast}
         onDismiss={notificationVM.dismissToast}
       />
 
-      {/* Header with Real-Time Notification Bell */}
-      <Navbar
-        user={authVM.user}
-        gatewayConnected={gatewayConnected}
-        unreadCount={notificationVM.unreadCount}
-        notifications={notificationVM.notifications}
-        onMarkAsRead={notificationVM.markAsRead}
-        onMarkAllAsRead={notificationVM.markAllAsRead}
-        onClearNotifications={notificationVM.clearNotifications}
-        onLogout={authVM.logout}
-        onOpenAuth={() => setIsAuthOpen(true)}
-      />
+      {networkError && (
+        <div className="bg-red-50 border-b border-red-200 px-4 sm:px-8 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] text-red-800">
+              <AlertTriangle className="h-4 w-4 text-red-700 shrink-0" />
+              <span>
+                {!gatewayConnected
+                  ? t.networkError
+                  : walletVM.error || ledgerVM.error}
+              </span>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                checkGateway();
+                syncAllData();
+              }}
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+            >
+              {t.retry}
+            </Button>
+          </div>
+        </div>
+      )}
 
-      {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-        {/* Quick Stats & Welcome Banner */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Card 1: Balance */}
-          <div className="p-5 rounded-3xl bg-slate-900/80 border border-slate-800 flex items-center justify-between shadow-lg">
-            <div>
-              <div className="flex items-center space-x-1.5 text-xs text-slate-400 font-semibold mb-1">
-                <span>Total Balance</span>
-                <button
-                  onClick={handleRefreshAll}
-                  disabled={walletVM.loading}
-                  className="text-slate-500 hover:text-emerald-400 transition cursor-pointer"
-                  title="Refresh Balance"
+      {experience === 'seller' ? (
+        <div className="flex-1 flex flex-col">
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+            <div className="max-w-6xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="h-9 w-9 rounded-xl bg-blue-700 text-white flex items-center justify-center">
+                  <Store className="h-5 w-5" />
+                </div>
+                <div>
+                  <h1 className="text-base font-bold text-slate-900 leading-tight">
+                    {t.sellerStudioTitle}
+                  </h1>
+                  <p className="text-xs text-slate-500 hidden sm:block">
+                    {t.sellerStudioDesc}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setExperience('wallet')}
+                  icon={<ArrowLeft className="h-3.5 w-3.5" />}
                 >
-                  <RefreshCw className={`h-3 w-3 ${walletVM.loading ? 'animate-spin' : ''}`} />
-                </button>
+                  {t.navWallet}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setExperience('shop')}
+                >
+                  {t.navShop}
+                </Button>
+                <LanguageToggle />
               </div>
-              <p className="text-xl sm:text-2xl font-black text-white font-mono">
-                {CurrencyFormatter.formatVND(walletVM.wallet?.balance)}
-              </p>
             </div>
-            <div className="p-3 rounded-2xl bg-emerald-500/10 text-emerald-400">
-              <WalletIcon className="h-6 w-6" />
-            </div>
-          </div>
+          </header>
 
-          {/* Card 2: Transactions */}
-          <div className="p-5 rounded-3xl bg-slate-900/80 border border-slate-800 flex items-center justify-between shadow-lg">
-            <div>
-              <span className="text-xs text-slate-400 font-semibold mb-1 block">Ledger Records</span>
-              <p className="text-xl sm:text-2xl font-black text-white font-mono">
-                {ledgerVM.transactions.length}
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-teal-500/10 text-teal-400">
-              <FileText className="h-6 w-6" />
-            </div>
-          </div>
+          <main className="max-w-6xl w-full mx-auto px-4 sm:px-8 py-6 flex-1">
+            <SellerStudioView onCatalogChanged={() => setOrderRefreshTick((t) => t + 1)} />
+          </main>
+        </div>
+      ) : experience === 'shop' ? (
+        <ShopExperience
+          user={authVM.user}
+          onSwitchToWallet={() => setExperience('wallet')}
+          onPayOrder={(order) => setCashierOrder(order)}
+          onOpenAccount={() => setIsAccountOpen(true)}
+          onOpenAuth={() => setIsAuthOpen(true)}
+          onOpenSeller={
+            authVM.user?.role === 'Merchant' || authVM.user?.role === 'Admin'
+              ? () => setExperience('seller')
+              : undefined
+          }
+          onOpenAdmin={authVM.user?.role === 'Admin' ? () => setIsAdminOpen(true) : undefined}
+          refreshTrigger={orderRefreshTick}
+        />
+      ) : (
+        <WalletExperience
+          user={authVM.user}
+          wallet={walletVM.wallet}
+          walletLoading={walletVM.loading}
+          transactions={ledgerVM.transactions}
+          transactionsLoading={ledgerVM.loading}
+          paymentOrders={paymentVM.orders}
+          paymentOrdersLoading={paymentVM.loading}
+          notifications={notificationVM.notifications}
+          unreadCount={notificationVM.unreadCount}
+          onSwitchToShop={() => setExperience('shop')}
+          onTopUp={() => setIsTopUpOpen(true)}
+          onTransfer={(recipient) => {
+            setTransferRecipient(recipient);
+            setQrTransferAmount(undefined);
+            setIsTransferOpen(true);
+          }}
+          onShowQr={() => setIsQrOpen(true)}
+          onWithdraw={() => setIsWithdrawOpen(true)}
+          onRefresh={syncAllData}
+          onMarkAsRead={notificationVM.markAsRead}
+          onMarkAllAsRead={notificationVM.markAllAsRead}
+          onClearNotifications={notificationVM.clearNotifications}
+          onOpenAccount={() => setIsAccountOpen(true)}
+          onOpenAuth={() => setIsAuthOpen(true)}
+          onOpenSeller={
+            authVM.user?.role === 'Merchant' || authVM.user?.role === 'Admin'
+              ? () => setExperience('seller')
+              : undefined
+          }
+          onOpenAdmin={authVM.user?.role === 'Admin' ? () => setIsAdminOpen(true) : undefined}
+        />
+      )}
 
-          {/* Card 3: Orders Placed */}
-          <div className="p-5 rounded-3xl bg-slate-900/80 border border-slate-800 flex items-center justify-between shadow-lg">
-            <div>
-              <span className="text-xs text-slate-400 font-semibold mb-1 block">Saga Orders</span>
-              <p className="text-xl sm:text-2xl font-black text-white font-mono">
-                {paymentVM.orders.length}
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-indigo-500/10 text-indigo-400">
-              <Package className="h-6 w-6" />
-            </div>
-          </div>
-
-          {/* Card 4: SignalR & Architecture Status */}
-          <div className="p-5 rounded-3xl bg-slate-900/80 border border-slate-800 flex items-center justify-between shadow-lg">
-            <div>
-              <div className="flex items-center space-x-1.5 text-xs text-slate-400 font-semibold mb-1">
-                <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
-                <span>SignalR WebSockets</span>
-              </div>
-              <p className="text-sm font-black text-emerald-400 flex items-center space-x-1.5 mt-1">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping inline-block" />
-                <span>Live Event Stream Active</span>
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-emerald-500/10 text-emerald-400">
-              <ShieldCheck className="h-6 w-6" />
-            </div>
-          </div>
-        </section>
-
-        {/* Digital Virtual Card & Quick Top-Up */}
-        <section>
-          <VirtualCard
-            wallet={walletVM.wallet}
-            cardholderName={authVM.user?.fullName}
-            loading={walletVM.loading}
-            onTopUp={() => setIsTopUpOpen(true)}
-            onWithdraw={() => setIsWithdrawOpen(true)}
-            onTransfer={() => setIsTransferOpen(true)}
-            onShowQr={() => setIsQrOpen(true)}
-            onRefresh={walletVM.fetchWallet}
-          />
-        </section>
-
-        {/* Feature Tabs Navigation */}
-        <section className="space-y-6">
-          <div className="flex items-center space-x-2 border-b border-slate-800/90 pb-3 overflow-x-auto scrollbar-thin">
-            <button
-              onClick={() => setActiveTab('checkout')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                activeTab === 'checkout'
-                  ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <ShoppingCart className="h-4 w-4" />
-              <span>E-Commerce & Saga Simulator</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setActiveTab('ledger');
-                ledgerVM.fetchTransactions();
-              }}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                activeTab === 'ledger'
-                  ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <FileText className="h-4 w-4" />
-              <span>Double-Entry Ledger</span>
-              {ledgerVM.transactions.length > 0 && (
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-black ${
-                  activeTab === 'ledger' ? 'bg-slate-950 text-emerald-400' : 'bg-slate-800 text-slate-300'
-                }`}>
-                  {ledgerVM.transactions.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => {
-                setActiveTab('orders');
-                paymentVM.fetchOrders();
-              }}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                activeTab === 'orders'
-                  ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <Package className="h-4 w-4" />
-              <span>Order Tracking</span>
-              {paymentVM.orders.length > 0 && (
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-black ${
-                  activeTab === 'orders' ? 'bg-slate-950 text-emerald-400' : 'bg-slate-800 text-slate-300'
-                }`}>
-                  {paymentVM.orders.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setActiveTab('architecture')}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                activeTab === 'architecture'
-                  ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <Network className="h-4 w-4" />
-              <span>Microservices Architecture</span>
-            </button>
-          </div>
-
-          {/* Tab Views */}
-          <div>
-            {activeTab === 'checkout' && (
-              <CheckoutSimulator onOrderCompleted={handleRefreshAll} />
+      {/* Quiet Footer with Role Portals & Developer Tools */}
+      <footer className="border-t border-slate-200 bg-white mt-12">
+        <div className="max-w-6xl mx-auto px-4 sm:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+          <span>{t.footerTagline}</span>
+          <div className="flex items-center gap-4">
+            {(authVM.user?.role === 'Merchant' || authVM.user?.role === 'Admin') && (
+              <button
+                type="button"
+                onClick={() => setExperience('seller')}
+                className="text-blue-700 hover:text-blue-800 font-semibold cursor-pointer"
+              >
+                {t.navSeller}
+              </button>
             )}
-
-            {activeTab === 'ledger' && (
-              <LedgerTable
-                transactions={ledgerVM.transactions}
-                loading={ledgerVM.loading}
-              />
+            {authVM.user?.role === 'Admin' && (
+              <button
+                type="button"
+                onClick={() => setIsAdminOpen(true)}
+                className="text-blue-700 hover:text-blue-800 font-semibold cursor-pointer"
+              >
+                {t.navAdminFull}
+              </button>
             )}
-
-            {activeTab === 'orders' && (
-              <OrdersHistory
-                orders={paymentVM.orders}
-                loading={paymentVM.loading}
-              />
-            )}
-
-            {activeTab === 'architecture' && <ArchitectureTopology />}
+            <button
+              type="button"
+              onClick={() => setIsDevToolsOpen(true)}
+              className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 font-medium cursor-pointer"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>{t.devTools}</span>
+            </button>
           </div>
-        </section>
-      </main>
+        </div>
+      </footer>
 
       {/* Modals */}
       <TopUpModal
         isOpen={isTopUpOpen}
         onClose={() => setIsTopUpOpen(false)}
-        onSuccess={handleRefreshAll}
-      />
-
-      <WithdrawModal
-        isOpen={isWithdrawOpen}
-        onClose={() => setIsWithdrawOpen(false)}
-        currentBalance={walletVM.wallet?.balance}
-        onSuccess={handleRefreshAll}
+        onSuccess={syncAllData}
       />
 
       <TransferModal
         isOpen={isTransferOpen}
         onClose={() => {
           setIsTransferOpen(false);
-          setQrTransferData(null);
+          setTransferRecipient(undefined);
+          setQrTransferAmount(undefined);
         }}
         currentUserId={authVM.user?.id}
-        currentBalance={walletVM.wallet?.balance}
-        initialRecipient={
-          qrTransferData?.recipientEmail
-            ? { id: '', fullName: qrTransferData.recipientEmail, email: qrTransferData.recipientEmail }
-            : undefined
-        }
-        initialAmount={qrTransferData?.amount}
-        onSuccess={handleRefreshAll}
+        currentBalance={walletVM.wallet?.balance ?? 0}
+        initialRecipient={transferRecipient}
+        initialAmount={qrTransferAmount}
+        onSuccess={syncAllData}
+      />
+
+      <WithdrawModal
+        isOpen={isWithdrawOpen}
+        onClose={() => setIsWithdrawOpen(false)}
+        currentBalance={walletVM.wallet?.balance ?? 0}
+        onSuccess={syncAllData}
       />
 
       <MyQrCodeModal
@@ -364,18 +373,156 @@ export function App() {
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
-        onSuccess={handleRefreshAll}
+        onSuccess={async () => {
+          await authVM.refreshUser();
+          syncAllData();
+        }}
+        sessionExpired={authVM.sessionExpired}
       />
 
-      {/* Footer */}
-      <footer className="border-t border-slate-800/80 py-8 mt-16 bg-slate-950/60 text-center text-xs text-slate-500 space-y-1">
-        <p className="font-semibold text-slate-400">
-          Nexpay Enterprise Microservices Ecosystem • .NET 10 • Clean Architecture • SignalR Real-Time
-        </p>
-        <p className="text-[11px] text-slate-500">
-          Identity (5248) • Wallet (5249) • Payment (5251) • Notification (5250) • Gateway (5000) • RabbitMQ (15672) • Seq (5341)
-        </p>
-      </footer>
+      <CashierModal
+        isOpen={!!cashierOrder}
+        order={cashierOrder}
+        currentBalance={walletVM.wallet?.balance ?? 0}
+        onClose={() => setCashierOrder(null)}
+        onPaymentSettled={() => {
+          syncAllData();
+          setOrderRefreshTick((t) => t + 1);
+        }}
+      />
+
+      <Modal
+        isOpen={isAdminOpen}
+        onClose={() => setIsAdminOpen(false)}
+        maxWidth="xl"
+        title={t.adminConsoleTitle}
+        description={t.adminConsoleDesc}
+      >
+        <AdminConsoleView onWalletUpdated={syncAllData} />
+      </Modal>
+
+      <Modal
+        isOpen={isAccountOpen}
+        onClose={() => setIsAccountOpen(false)}
+        maxWidth="lg"
+        title={t.accountTitle}
+      >
+        <AccountView
+          user={authVM.user}
+          onLogout={() => {
+            authVM.logout();
+            setIsAccountOpen(false);
+          }}
+          onOpenAuth={() => {
+            setIsAccountOpen(false);
+            setIsAuthOpen(true);
+          }}
+        />
+      </Modal>
+
+      <Modal
+        isOpen={!!vnPayResult}
+        onClose={() => setVnPayResult(null)}
+        maxWidth="md"
+        title="VNPAY Sandbox Result"
+      >
+        {vnPayResult && (
+          <div className="py-4 text-center space-y-4">
+            <div
+              className={`h-12 w-12 rounded-full border flex items-center justify-center mx-auto ${
+                vnPayResult.success && vnPayResult.status === 'Completed'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              {vnPayResult.success && vnPayResult.status === 'Completed' ? (
+                <CheckCircle2 className="h-6 w-6" />
+              ) : (
+                <XCircle className="h-6 w-6" />
+              )}
+            </div>
+
+            <div>
+              <h4 className="text-lg font-semibold text-slate-900">
+                {vnPayResult.success && vnPayResult.status === 'Completed'
+                  ? 'VNPAY payment confirmed'
+                  : 'VNPAY payment not completed'}
+              </h4>
+              {vnPayResult.amount !== undefined && (
+                <p className="text-xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                  {CurrencyFormatter.formatVND(vnPayResult.amount)}
+                </p>
+              )}
+              <p className="text-[13px] text-slate-600 mt-1">{vnPayResult.message}</p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-[13px] text-left">
+              {vnPayResult.orderCode && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Order code</span>
+                  <span className="font-mono font-semibold text-slate-900">{vnPayResult.orderCode}</span>
+                </div>
+              )}
+              {vnPayResult.transactionNo && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">VNPAY TxNo</span>
+                  <span className="font-mono text-slate-900">{vnPayResult.transactionNo}</span>
+                </div>
+              )}
+              {vnPayResult.status && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Status</span>
+                  <span className="font-medium text-slate-900">{vnPayResult.status}</span>
+                </div>
+              )}
+            </div>
+
+            <Button className="w-full" onClick={() => setVnPayResult(null)}>
+              Done
+            </Button>
+          </div>
+        )}
+      </Modal>
+
+      {/* Developer Tools Slide-Over Drawer (Isolated from Consumer UX) */}
+      {isDevToolsOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
+          <div className="fixed inset-0" onClick={() => setIsDevToolsOpen(false)} />
+          <div className="relative w-full max-w-2xl bg-white h-full shadow-xl z-10 p-6 space-y-6 overflow-y-auto">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <Wrench className="h-4 w-4 text-slate-700" />
+                <h3 className="text-base font-semibold text-slate-900">Developer Tools</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDevToolsOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-sm">
+                {gatewayConnected ? (
+                  <Wifi className="h-4 w-4 text-emerald-700" />
+                ) : (
+                  <WifiOff className="h-4 w-4 text-red-700" />
+                )}
+                <span className="font-medium text-slate-900">
+                  API Gateway ({gatewayConnected ? 'Healthy' : 'Offline'})
+                </span>
+              </div>
+              <Button size="sm" variant="secondary" onClick={checkGateway}>
+                Ping Gateway
+              </Button>
+            </div>
+
+            <ArchitectureTopology />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
