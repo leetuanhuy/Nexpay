@@ -9,12 +9,14 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="Moq" Version="4.20.72" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Services\Order\Order.API\Order.API.csproj" />
+    <ProjectReference Include="..\..\src\Services\Wallet\Wallet.Application\Wallet.Application.csproj" />
     <ProjectReference Include="..\..\src\Services\Wallet\Wallet.Domain\Wallet.Domain.csproj" />
     <ProjectReference Include="..\..\src\Services\Payment\Payment.API\Payment.API.csproj" />
   </ItemGroup>
