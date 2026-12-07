@@ -26,4 +26,7 @@
     <Project Path="backend/src/Services/Wallet/Wallet.Domain/Wallet.Domain.csproj" />
     <Project Path="backend/src/Services/Wallet/Wallet.Infrastructure/Wallet.Infrastructure.csproj" />
   </Folder>
+  <Folder Name="/backend/tests/">
+    <Project Path="backend/tests/Nexpay.UnitTests/Nexpay.UnitTests.csproj" />
+  </Folder>
 </Solution>
